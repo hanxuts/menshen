@@ -161,7 +161,7 @@ func showAntiAdLog(b *core.Bot, chatID, msgID, botID int64, page int, all bool) 
 	back := fmt.Sprintf("a:mb:%d", botID)
 
 	rows, err := b.Store.Read.Query(`SELECT id,chat_id,user_id,verdict,confidence,
-		action,mute_minutes,ad_kind,text,created_at FROM antiad_log `+where+`
+		action,mute_minutes,lifted_at,ad_kind,text,created_at FROM antiad_log `+where+`
 		ORDER BY id DESC LIMIT ? OFFSET ?`,
 		botID, adLogPageSize, (page-1)*adLogPageSize)
 	if err != nil {
@@ -181,11 +181,11 @@ func showAntiAdLog(b *core.Bot, chatID, msgID, botID int64, page int, all bool) 
 	loc := b.Cache.Snap().Location()
 	n := 0
 	for rows.Next() {
-		var id, cid, uid, at, muteMinutes int64
+		var id, cid, uid, at, muteMinutes, liftedAt int64
 		var verdict, action, kind, text string
 		var conf float64
 		if err := rows.Scan(&id, &cid, &uid, &verdict, &conf, &action,
-			&muteMinutes, &kind, &text, &at); err != nil {
+			&muteMinutes, &liftedAt, &kind, &text, &at); err != nil {
 			slog.Warn("反广告：记录行解析失败，已跳过", "err", err)
 			continue
 		}
@@ -209,7 +209,7 @@ func showAntiAdLog(b *core.Bot, chatID, msgID, botID int64, page int, all bool) 
 		}
 		fmt.Fprintf(&sb, "• %s <code>%s</code> #%d 群%s 用户<code>%d</code> %.0f%% %s%s\n  <i>%s</i>\n",
 			mark, when, id, chatTag(b, cid), uid, conf*100,
-			html.EscapeString(antiad.ActionLabelFor(action, muteMinutes)),
+			html.EscapeString(antiad.ActionLabelForRecord(action, muteMinutes, liftedAt)),
 			kindSuffix, antiad.SensitiveHTML(core.TruncateRunes(text, 60)))
 	}
 	// 不查 rows.Err() 会把只扫到一半当成扫完了：拦截记录是合规/复盘的审计面，
@@ -585,17 +585,19 @@ func applyAdManualAction(b, inst *core.Bot, q *tg.CallbackQuery, op string, row 
 
 		// 动作标签按实际结果写：误判/解封路径靠它决定怎么解。
 		action := row.Action
+		appliedBan := ban && fail == ""
+		appliedMute := !ban && fail == "" && appliedMuteMinutes != antiad.MuteUnknown
 		switch {
-		case fail == "" && skip == "" && ban && deleted:
+		case skip != "":
+			// 这次没有新处罚（例如已是封禁状态），标签保持原值不降级。
+		case appliedBan && deleted:
 			action = "deleted_banned"
-		case fail == "" && skip == "" && ban:
+		case appliedBan:
 			action = "banned"
-		case fail == "" && skip == "" && deleted:
+		case appliedMute && deleted:
 			action = "deleted_muted"
-		case fail == "" && skip == "":
+		case appliedMute:
 			action = "muted"
-		case alreadyBanned:
-			// 这次没做禁言，标签不降级。
 		case deleted:
 			action = "deleted"
 		}
@@ -620,6 +622,9 @@ func applyAdManualAction(b, inst *core.Bot, q *tg.CallbackQuery, op string, row 
 		}
 		antiad.UpdateAdLog(inst, row.ID, action, appendReason(row.Reason, note),
 			updatedMuteMinutes)
+		if appliedBan || appliedMute {
+			antiad.ClearPenaltyLifted(inst, row.ID)
+		}
 		if fail != "" {
 			b.AnswerCallback(q.ID, fail)
 			return
@@ -726,6 +731,7 @@ func applyAdManualAction(b, inst *core.Bot, q *tg.CallbackQuery, op string, row 
 			action = "deleted_muted"
 		}
 		antiad.UpdateAdLog(inst, row.ID, action, reason, minutes)
+		antiad.ClearPenaltyLifted(inst, row.ID)
 		b.AnswerCallback(q.ID, "已禁言")
 
 	case "rel":
@@ -748,6 +754,7 @@ func applyAdManualAction(b, inst *core.Bot, q *tg.CallbackQuery, op string, row 
 			reason = appendReason(reason, "连带删除失败: "+core.TruncateRunes(desc, 60))
 		}
 		antiad.UpdateAdLog(inst, row.ID, "banned", reason, antiad.MuteUnknown)
+		antiad.ClearPenaltyLifted(inst, row.ID)
 		b.AnswerCallback(q.ID, "已封禁出群")
 	}
 }
@@ -823,7 +830,7 @@ func showUserLogs(b *core.Bot, chatID, msgID, uid, target int64, page int, all b
 	var total int64
 	b.Store.Read.QueryRow(countQ, append([]any{target}, args...)...).Scan(&total)
 
-	listQ := `SELECT id,chat_id,verdict,confidence,ad_kind,action,mute_minutes,created_at
+	listQ := `SELECT id,chat_id,verdict,confidence,ad_kind,action,mute_minutes,lifted_at,created_at
 		FROM antiad_log WHERE user_id=?` + where
 	if !all {
 		listQ += ` AND ` + antiad.ProcessedCond
@@ -843,13 +850,14 @@ func showUserLogs(b *core.Bot, chatID, msgID, uid, target int64, page int, all b
 		kind        string
 		action      string
 		muteMinutes int64
+		liftedAt    int64
 		at          int64
 	}
 	var list []item
 	for rows.Next() {
 		var it item
 		if rows.Scan(&it.id, &it.chat, &it.verdict, &it.conf, &it.kind,
-			&it.action, &it.muteMinutes, &it.at) == nil {
+			&it.action, &it.muteMinutes, &it.liftedAt, &it.at) == nil {
 			list = append(list, it)
 		}
 	}
@@ -939,7 +947,7 @@ func showUserLogs(b *core.Bot, chatID, msgID, uid, target int64, page int, all b
 			it.id, time.Unix(it.at, 0).In(loc).Format("01-02 15:04"),
 			html.EscapeString(map[string]string{
 				"ad": "广告", "clean": "正常", "error": "失败", "skipped": "未送检"}[it.verdict]),
-			html.EscapeString(antiad.ActionLabelFor(it.action, it.muteMinutes)))
+			html.EscapeString(antiad.ActionLabelForRecord(it.action, it.muteMinutes, it.liftedAt)))
 		kb = append(kb, [][2]string{{fmt.Sprintf("📋 #%d", it.id),
 			fmt.Sprintf("a:ad:rec:%d:%d:%d", it.id, target, page)}})
 	}

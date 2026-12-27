@@ -182,6 +182,7 @@ export interface LogRecordView {
     action: string
     action_label: string
     mute_minutes?: number
+    lifted_at?: number
     reason: string
     created: string
   }
@@ -194,6 +195,7 @@ export interface LogRecordView {
     action: string
     action_label: string
     mute_minutes?: number
+    lifted_at?: number
     at: number
     time: string
   }[]
@@ -264,6 +266,7 @@ export interface AppealDossierView {
     action: string
     action_label: string
     mute_minutes?: number
+    lifted_at?: number
     reason: string
     at: number
     time: string

@@ -226,6 +226,20 @@ func TestActionLabel(t *testing.T) {
 			t.Errorf("%s: ActionLabelFor(%q,%d) = %q, 期望 %q", name, c.in, c.mins, got, c.want)
 		}
 	}
+	if got := ActionLabelForRecord("deleted_muted", 5, 123); got !=
+		"已解除限制（原处置：删除消息 + 禁言 5 分钟）" {
+		t.Errorf("已解除的处置文案不对: %q", got)
+	}
+	if got := ActionLabelForRecord("gban_muted", MuteUnknown, 123); got !=
+		"已解除限制（原处置：联封禁言）" {
+		t.Errorf("已解除的联封文案不对: %q", got)
+	}
+	if got := ActionLabelForRecord("undone", MuteUnknown, 123); got != "已标记非广告" {
+		t.Errorf("误判记录不该叠加上解除前缀: %q", got)
+	}
+	if got := ActionLabelForRecord("deleted_muted", 5, 0); got != "删除消息 + 禁言 5 分钟" {
+		t.Errorf("未解除记录文案不该变: %q", got)
+	}
 }
 
 // prewarm_checked 与 join_checked 同口径：不算处置，用户页的被处置过

@@ -250,7 +250,7 @@ function LogListRow({
   onOpen: () => void
   onUser: () => void
 }) {
-  const verdict = verdictInfo(log.verdict)
+  const verdict = verdictInfo(log.verdict, log.action)
   return (
     <ListRow
       primary={

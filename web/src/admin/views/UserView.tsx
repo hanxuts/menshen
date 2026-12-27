@@ -32,7 +32,7 @@ export function UserView({ id }: { id: number }) {
   const columns: Column<UserLogRow>[] = [
     { key: 'id', header: '#', width: 70, render: (row) => row.id },
     { key: 'time', header: '时间', width: 130, render: (row) => fmtTS(row.created_at, tz) },
-    { key: 'verdict', header: '判定', width: 90, render: (row) => <StatusBadge info={verdictInfo(row.verdict)} /> },
+    { key: 'verdict', header: '判定', width: 90, render: (row) => <StatusBadge info={verdictInfo(row.verdict, row.action)} /> },
     {
       key: 'action',
       header: '处置',

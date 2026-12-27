@@ -55,6 +55,7 @@ func ManualMarkByRecord(b *core.Bot, conf store.BotChat,
 	note := ApplyAction(b, tgt, act, conf.Dryrun)
 	// 对方已被封禁出群时禁言那一步被跳过：流水仍记封禁，不降级成禁言。
 	act = withPunish(act, muteSkippedBanned(note))
+	act = actualAction(act, note)
 	logID := logAd(b, tgt, v, logAction(act, conf.Dryrun), note,
 		actionMuteMinutes(b, snap, act))
 	if !conf.Dryrun {

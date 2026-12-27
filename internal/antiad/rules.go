@@ -158,6 +158,7 @@ type RuleSample struct {
 	Verdict     string
 	Action      string
 	MuteMinutes int64
+	LiftedAt    int64
 	Kind        string
 	UserID      int64
 	ChatID      int64
@@ -374,7 +375,7 @@ func scanRulePatterns(ctx context.Context, sh *core.Shared, scans []ruleScan) er
 	if ctx.Err() != nil {
 		return errRuleScanStopped
 	}
-	rows, err := sh.Store.Read.Query(`SELECT id,verdict,action,mute_minutes,ad_kind,user_id,
+	rows, err := sh.Store.Read.Query(`SELECT id,verdict,action,mute_minutes,lifted_at,ad_kind,user_id,
 		chat_id,created_at,text FROM antiad_log
 		ORDER BY id DESC LIMIT ?`, ruleScanLimit)
 	if err != nil {
@@ -388,7 +389,8 @@ func scanRulePatterns(ctx context.Context, sh *core.Shared, scans []ruleScan) er
 	for rows.Next() {
 		var sample RuleSample
 		if err := rows.Scan(&sample.ID, &sample.Verdict, &sample.Action, &sample.MuteMinutes,
-			&sample.Kind, &sample.UserID, &sample.ChatID, &sample.CreatedAt, &sample.Text); err != nil {
+			&sample.LiftedAt, &sample.Kind, &sample.UserID, &sample.ChatID, &sample.CreatedAt,
+			&sample.Text); err != nil {
 			return err
 		}
 		scanned++

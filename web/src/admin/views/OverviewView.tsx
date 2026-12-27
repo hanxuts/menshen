@@ -1,6 +1,6 @@
 // 概览：待办、近 24 小时指标、最近命中、机器人状态。桌面端用指标卡 + 表格。
 import { useLogs, useMiniState } from '../../api/hooks'
-import { actionLabel, displayTz, fmtTS, kindLabel, verdictLabel } from '../../lib/format'
+import { actionLabel, displayTz, fmtTS, kindLabel } from '../../lib/format'
 import { botStatus, verdictInfo } from '../../lib/status'
 import { CardBlock, DataTable, PageHeader, StatCard, StatusBadge } from '../components'
 import { useAdminNav } from '../nav'
@@ -90,7 +90,7 @@ function RecentHits({
           key: 'verdict',
           header: '判定',
           width: 90,
-          render: (row) => <StatusBadge info={verdictInfo(row.verdict)} />,
+          render: (row) => <StatusBadge info={verdictInfo(row.verdict, row.action)} />,
         },
         { key: 'kind', header: '类型', width: 100, render: (row) => kindLabel(row.kind) },
         {
@@ -103,7 +103,11 @@ function RecentHits({
         {
           key: 'verdictText',
           header: '摘要',
-          render: (row) => <span className="text-[12.5px] text-muted-foreground">{verdictLabel(row.verdict)}</span>,
+          render: (row) => (
+            <span className="text-[12.5px] text-muted-foreground">
+              {verdictInfo(row.verdict, row.action).label}
+            </span>
+          ),
         },
       ]}
     />

@@ -137,7 +137,10 @@ type AdLogRow struct {
 	// MuteMinutes 是这条记录实际执行的禁言时长（分钟）：-1 未知/不涉及，
 	// 0 永久，>0 限时。与复判意见可能不同，展示以它为准。
 	MuteMinutes int64
-	Reason      string
+	// LiftedAt 是这条处罚被人工解除（或申诉撤销）的时刻；>0 表示限制已失效。
+	// 展示与当前状态判断都以它为准，不能继续显示成仍在生效的禁言/封禁。
+	LiftedAt int64
+	Reason   string
 	// UserName 是判定当时的昵称与用户名：广告号被处置后常改名，
 	// 事后按当前资料查询无法还原。
 	UserName string
@@ -190,10 +193,10 @@ func recordDecision(r AdLogRow) string {
 func LoadAdLog(s *store.Store, id int64) (AdLogRow, bool) {
 	var r AdLogRow
 	err := s.Read.QueryRow(`SELECT id,bot_id,chat_id,user_id,message_id,text,verdict,
-		confidence,decider,ad_kind,action,mute_minutes,reason,prompt_tokens,completion_tokens,
+		confidence,decider,ad_kind,action,mute_minutes,lifted_at,reason,prompt_tokens,completion_tokens,
 		quota_cost,created_at,user_name,so_verdict,llm_verdict FROM antiad_log WHERE id=?`, id).
 		Scan(&r.ID, &r.BotID, &r.ChatID, &r.UserID, &r.MessageID, &r.Text, &r.Verdict,
-			&r.Confidence, &r.Decider, &r.Kind, &r.Action, &r.MuteMinutes, &r.Reason,
+			&r.Confidence, &r.Decider, &r.Kind, &r.Action, &r.MuteMinutes, &r.LiftedAt, &r.Reason,
 			&r.PromptTokens, &r.CompletionTokens, &r.QuotaCost, &r.CreatedAt, &r.UserName,
 			&r.SoVerdict, &r.LlmVerdict)
 	if err != nil {
@@ -213,5 +216,13 @@ func UpdateAdLog(b *core.Bot, id int64, action, reason string, muteMinutes ...in
 	if _, err := b.Store.Write.Exec(
 		`UPDATE antiad_log SET `+sets+` WHERE id=?`, args...); err != nil {
 		slog.Error("反广告：更新流水失败", "id", id, "err", err)
+	}
+}
+
+// ClearPenaltyLifted 清掉一条处罚记录的已解除标记：人工重新禁言/封禁成功后
+// 它又处于生效状态，页面与生效判断不能继续显示「已解除」。
+func ClearPenaltyLifted(b *core.Bot, id int64) {
+	if _, err := b.Store.Write.Exec(`UPDATE antiad_log SET lifted_at=0 WHERE id=?`, id); err != nil {
+		slog.Error("反广告：清除处罚已解除标记失败", "id", id, "err", err)
 	}
 }

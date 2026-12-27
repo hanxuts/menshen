@@ -119,6 +119,7 @@ type UserLogRow struct {
 	Kind        string
 	Action      string
 	MuteMinutes int64
+	LiftedAt    int64
 	Reason      string
 	Text        string
 	At          int64
@@ -139,7 +140,7 @@ func LoadUserLogs(sh *core.Shared, botID, uid int64, processedOnly bool,
 	}
 	args = append(args, limit, offset)
 	rows, err := sh.Store.Read.Query(`SELECT id,chat_id,verdict,confidence,ad_kind,
-		action,mute_minutes,reason,text,created_at FROM antiad_log WHERE `+where+`
+		action,mute_minutes,lifted_at,reason,text,created_at FROM antiad_log WHERE `+where+`
 		ORDER BY id DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		slog.Error("用户资料：读取判定记录失败", "uid", uid, "err", err)
@@ -150,7 +151,7 @@ func LoadUserLogs(sh *core.Shared, botID, uid int64, processedOnly bool,
 	for rows.Next() {
 		var r UserLogRow
 		if rows.Scan(&r.ID, &r.ChatID, &r.Verdict, &r.Conf, &r.Kind, &r.Action,
-			&r.MuteMinutes, &r.Reason, &r.Text, &r.At) == nil {
+			&r.MuteMinutes, &r.LiftedAt, &r.Reason, &r.Text, &r.At) == nil {
 			out = append(out, r)
 		}
 	}
