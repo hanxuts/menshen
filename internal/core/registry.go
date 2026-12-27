@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -348,6 +349,7 @@ func (r *Registry) Unregister(botID int64) error {
 		return err
 	}
 	for _, q := range []string{
+		`DELETE FROM bot_admins WHERE bot_id=?`,
 		`DELETE FROM bot_chats WHERE bot_id=?`,
 		`DELETE FROM bot_settings WHERE bot_id=?`,
 		`DELETE FROM join_mutes WHERE bot_id=?`,
@@ -427,9 +429,23 @@ func (r *Registry) SetBotEnabled(botID int64, on bool) error {
 }
 
 // SetBotOwner 改派归属。只有主管理员能调。
+// 新归属人若同时在协管名单里会被移出协管名单（归属人身份已覆盖权限）。
 func (sh *Shared) SetBotOwner(botID, ownerID int64) error {
-	if _, err := sh.Store.Write.Exec(
+	tx, err := sh.Store.Write.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(
 		`UPDATE bots SET owner_id=? WHERE bot_id=?`, ownerID, botID); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(
+		`DELETE FROM bot_admins WHERE bot_id=? AND user_id=?`, botID, ownerID); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	if err := sh.Cache.Reload(); err != nil {
@@ -443,6 +459,59 @@ func (sh *Shared) SetBotOwner(botID, ownerID int64) error {
 		}
 	}
 	return nil
+}
+
+// SetBotAdmins 设置一个 bot 的协作次级管理员名单（归属人之外）。
+// 只能包含已登记的次级管理员；归属人会被忽略，主管理员无需添加、传入会报错。
+func (sh *Shared) SetBotAdmins(botID int64, adminIDs []int64) error {
+	rec := sh.Cache.Snap().Bots[botID]
+	if rec == nil {
+		return Bad("该 bot 不存在")
+	}
+	if rec.IsMain {
+		return Bad("主 bot 不支持配置次级管理员")
+	}
+	clean := make([]int64, 0, len(adminIDs))
+	seen := make(map[int64]bool, len(adminIDs))
+	for _, uid := range adminIDs {
+		if uid <= 0 {
+			return Bad("次级管理员 user_id 无效")
+		}
+		if uid == rec.OwnerID || seen[uid] {
+			continue
+		}
+		switch sh.RoleOf(uid) {
+		case RoleSub:
+		case RoleMain:
+			return Bad("主管理员默认拥有权限，无需添加为次级管理员")
+		default:
+			return Bad("只能添加已登记的次级管理员（uid %d）", uid)
+		}
+		seen[uid] = true
+		clean = append(clean, uid)
+	}
+	slices.Sort(clean)
+
+	tx, err := sh.Store.Write.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM bot_admins WHERE bot_id=?`, botID); err != nil {
+		tx.Rollback()
+		return err
+	}
+	now := time.Now().Unix()
+	for _, uid := range clean {
+		if _, err := tx.Exec(`INSERT INTO bot_admins (bot_id,user_id,created_at)
+			VALUES (?,?,?)`, botID, uid, now); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return sh.Cache.Reload()
 }
 
 // SetBotModels 为单个 bot 覆盖判定模型列表（按重试顺序）。空列表表示

@@ -448,7 +448,7 @@ func sendWhitelistNotice(b *core.Bot, uid int64) {
 //
 // 权限按申诉单的 bot_id 判，与发给哪个 bot 无关：
 //   - 主管理员：全平台，并解除联合封禁（名单是全平台的决定，只有他能动）
-//   - 申诉所属 bot 的归属人：该 bot 名下所有群；名单不动，只在范围内解封
+//   - 申诉所属 bot 的归属人或协作次级管理员：该 bot 名下所有群；名单不动，只在范围内解封
 //   - 其他人：无权
 func HandleDirectRedeem(b *core.Bot, m *tg.Message, code string) {
 	dmChat, uid := m.Chat.ID, m.From.ID
@@ -459,11 +459,8 @@ func HandleDirectRedeem(b *core.Bot, m *tg.Message, code string) {
 	}
 	snap := b.Cache.Snap()
 	isMain := b.IsMain(uid)
-	owner := int64(0)
-	if rec := snap.Bots[ap.BotID]; rec != nil {
-		owner = rec.OwnerID
-	}
-	if !isMain && uid != owner {
+	apBot := snap.Bots[ap.BotID]
+	if !isMain && (apBot == nil || !apBot.Manages(uid)) {
 		b.Send(dmChat, "你无权兑换这个解禁码。", nil)
 		return
 	}
@@ -511,8 +508,8 @@ func HandleDirectRedeem(b *core.Bot, m *tg.Message, code string) {
 	}
 
 	// 联合封禁：全局名单只有主管理员能解（那是全平台的决定）；专属组的
-	// 账本归 bot 的归属人，归属人（或主管理员）兑换时一并解除 —— 只解群
-	// 里的禁言不动名单的话，他人重新进群又会被拦。
+	// 账本归 bot 的归属人，该 bot 的归属人/协作次级管理员（或主管理员）
+	// 兑换时一并解除 —— 只解群里的禁言不动名单的话，他人重新进群又会被拦。
 	gbanNote := "联合封禁名单未动（那是全平台的决定）"
 	if isMain {
 		if _, inList := snap.Gban[ap.UserID]; inList {
@@ -524,7 +521,7 @@ func HandleDirectRedeem(b *core.Bot, m *tg.Message, code string) {
 	}
 	if rec := snap.Bots[ap.BotID]; rec != nil {
 		if _, inList := snap.GbanOwnBans[rec.OwnerID][ap.UserID]; inList &&
-			(isMain || uid == rec.OwnerID) {
+			(isMain || rec.Manages(uid)) {
 			if err := GbanOwnRemoveBan(b.Shared, rec.OwnerID, ap.UserID); err != nil {
 				failNotes = append(failNotes, "专属联合封禁解除失败："+err.Error())
 			} else if isMain {

@@ -16,6 +16,15 @@ import (
 	"menshen/internal/tg"
 )
 
+// joinInt64s 把 uid 列表拼成展示文本。
+func joinInt64s(ids []int64, sep string) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	return strings.Join(parts, sep)
+}
+
 // ---- 我的机器人 ----
 
 // showMyBots 列出此人能管的 bot。主管理员看全部，次管只看自己的。
@@ -59,6 +68,10 @@ func showMyBots(b *core.Bot, chatID, msgID, uid int64) {
 		fmt.Fprintf(&sb, "\n  生效群 %d/%d", on, len(chats))
 		if main {
 			fmt.Fprintf(&sb, " ｜ 归属 <code>%d</code>", r.OwnerID)
+			if len(r.AdminIDs) > 0 {
+				fmt.Fprintf(&sb, " ｜ 次级管理员 <code>%s</code>",
+					joinInt64s(r.AdminIDs, ","))
+			}
 		}
 		sb.WriteString("\n")
 	}
@@ -149,6 +162,10 @@ func showBotDetail(b *core.Bot, chatID, msgID, uid, botID int64) {
 	fmt.Fprintf(&sb, "ID: <code>%d</code>\n", rec.BotID)
 	if main {
 		fmt.Fprintf(&sb, "归属: <code>%d</code>\n", rec.OwnerID)
+		if len(rec.AdminIDs) > 0 {
+			fmt.Fprintf(&sb, "次级管理员: <code>%s</code>\n",
+				joinInt64s(rec.AdminIDs, "、"))
+		}
 	}
 
 	so, llm := snap.ModelsFor(botID)

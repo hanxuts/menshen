@@ -256,7 +256,17 @@ function GbanSection() {
   if (!state.data) return null
   const { gban, gban_own, tz_name, chats, bots, me } = state.data
   const valid = /^\d+$/.test(userId.trim())
-  const ownChatIDs = new Set(chats.filter((c) => bots.some((b) => b.bot_id === c.bot_id && (me.main || b.owner_id === me.uid))).map((c) => c.chat_id))
+  const ownChatIDs = new Set(
+    chats
+      .filter((c) =>
+        bots.some(
+          (b) =>
+            b.bot_id === c.bot_id &&
+            (me.main || b.owner_id === me.uid || b.admin_ids.includes(me.uid)),
+        ),
+      )
+      .map((c) => c.chat_id),
+  )
 
   const gbanColumns = (onRemove: (row: GbanRow) => void): Column<GbanRow>[] => [
     { key: 'user', header: '用户', width: 120, render: (row) => `uid ${row.user_id}` },

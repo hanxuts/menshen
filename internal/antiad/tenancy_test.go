@@ -289,3 +289,35 @@ func TestEachActiveChatSkipsDisabled(t *testing.T) {
 		t.Errorf("遍历到的群 = %v, 期望只有 [-100]", got)
 	}
 }
+
+// TestBotCoAdminAccess：被指派为协作次级管理员后，应能管理该 bot 与
+// 其下群组，并出现在自己的 bot 列表与跨群命令范围内。
+func TestBotCoAdminAccess(t *testing.T) {
+	_, b := testutil.NewTestRegistry(t, nil)
+	sh := b.Shared
+	testutil.EnableAntiad(t, b, -100)
+	if err := sh.AddAdmin(200, "协管", 777); err != nil {
+		t.Fatal(err)
+	}
+	if err := sh.SetBotAdmins(testutil.TestBotID, []int64{200}); err != nil {
+		t.Fatal(err)
+	}
+	if !sh.CanManageBot(200, testutil.TestBotID) {
+		t.Error("协管应能管理被指派的 bot")
+	}
+	if !sh.CanManageChat(200, testutil.TestBotID, -100) {
+		t.Error("协管应能管理被指派 bot 的群")
+	}
+	if n := len(sh.Cache.Snap().BotsOwnedBy(200, false)); n != 1 {
+		t.Errorf("协管名下应看到 1 个 bot，得到 %d", n)
+	}
+	var found bool
+	for _, target := range clearTargets(sh, 200) {
+		if target.ChatID == -100 {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("协管的 /clear 范围应包含被指派 bot 的群")
+	}
+}

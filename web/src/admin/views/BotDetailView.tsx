@@ -1,7 +1,7 @@
 // oxlint-disable react/set-state-in-effect -- 草稿态需要跟随服务端返回的值重置（保存后刷新）。
 // 机器人详情：基本信息、启用开关、归属与模型（主管理员）、逐项参数覆盖、移除。
 import { useEffect, useState } from 'react'
-import { Button, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from '../../components/ui'
+import { Button, Checkbox, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch } from '../../components/ui'
 import { useBotMutation, useSetMutation } from '../../api/mutations'
 import { useMiniState } from '../../api/hooks'
 import { controlKind, overrideKeys, specHint, specUnit, specValueText, validateSpecValue } from '../../lib/settings'
@@ -9,7 +9,7 @@ import { botStatus } from '../../lib/status'
 import { Badge } from '../../components/ui'
 import { CardBlock, ConfirmButton, InfoList, PageHeader, StatusBadge } from '../components'
 import { useRunFeedback } from '../feedback'
-import type { Bot, Spec } from '../../api/types'
+import type { AdminRow, Bot, Spec } from '../../api/types'
 
 export function BotDetailView({ botId }: { botId: number }) {
   const state = useMiniState(true)
@@ -42,6 +42,10 @@ export function BotDetailView({ botId }: { botId: number }) {
         <InfoList
           items={[
             { label: '归属', value: ownerLabel(state.data.owner_opts, bot.owner_id) },
+            {
+              label: '次级管理员',
+              value: bot.is_main ? '—' : adminLabel(state.data.admins, bot.admin_ids),
+            },
             { label: '群组数', value: `${chats.length} 个` },
             { label: '主 bot', value: bot.is_main ? '是（只做配置管理，不入群、不判定）' : '否' },
           ]}
@@ -87,6 +91,20 @@ export function BotDetailView({ botId }: { botId: number }) {
             disabled={botMut.isPending}
             onSave={(ownerId) =>
               run(botMut.mutateAsync({ bot_id: bot.bot_id, action: 'owner', owner_id: ownerId }))
+            }
+          />
+          <AdminsCard
+            bot={bot}
+            admins={state.data.admins ?? []}
+            disabled={botMut.isPending}
+            onSave={(adminIds) =>
+              run(
+                botMut.mutateAsync({
+                  bot_id: bot.bot_id,
+                  action: 'admins',
+                  admin_ids: adminIds,
+                }),
+              )
             }
           />
           <ModelsCard
@@ -135,6 +153,16 @@ function ownerLabel(opts: { user_id: number; label: string }[] | undefined, owne
   return opts?.find((o) => o.user_id === ownerId)?.label ?? `uid ${ownerId}`
 }
 
+function adminLabel(admins: AdminRow[] | undefined, ids: number[]): string {
+  if (!ids?.length) return '未设置'
+  return ids
+    .map((id) => {
+      const admin = admins?.find((a) => a.user_id === id)
+      return admin?.note ? `uid ${id}（${admin.note}）` : `uid ${id}`
+    })
+    .join('、')
+}
+
 function OwnerCard({
   bot,
   owners,
@@ -170,6 +198,59 @@ function OwnerCard({
           改派
         </Button>
       </div>
+    </CardBlock>
+  )
+}
+
+function AdminsCard({
+  bot,
+  admins,
+  disabled,
+  onSave,
+}: {
+  bot: Bot
+  admins: AdminRow[]
+  disabled: boolean
+  onSave: (adminIds: number[]) => void
+}) {
+  const key = bot.admin_ids.join(',')
+  const [selected, setSelected] = useState<number[]>(bot.admin_ids)
+  useEffect(() => setSelected(bot.admin_ids), [bot.admin_ids])
+  const candidates = admins.filter((a) => a.user_id !== bot.owner_id)
+  const same = [...selected].sort((a, b) => a - b).join(',') === key
+  const toggle = (id: number) =>
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  return (
+    <CardBlock title="次级管理员">
+      <p className="mb-3 text-[12.5px] leading-relaxed text-muted-foreground">
+        被选中的次级管理员可管理该 bot 的群组、参数、记录与移除；不能修改全局设置、上游渠道和模型。
+      </p>
+      {candidates.length === 0 ? (
+        <p className="mb-3 text-sm text-muted-foreground">
+          还没有其他次级管理员，请先在「名单管理 → 次级管理员」添加。
+        </p>
+      ) : (
+        <div className="mb-3 grid gap-1">
+          {candidates.map((admin) => (
+            <label key={admin.user_id} className="flex items-center gap-2 rounded-md px-1 py-1.5 text-sm">
+              <Checkbox
+                checked={selected.includes(admin.user_id)}
+                aria-label={`次级管理员 uid ${admin.user_id}`}
+                onCheckedChange={() => toggle(admin.user_id)}
+              />
+              <span className="flex-1">uid {admin.user_id}</span>
+              <span className="text-[12.5px] text-muted-foreground">{admin.note || '无备注'}</span>
+            </label>
+          ))}
+        </div>
+      )}
+      <Button
+        aria-label="保存次级管理员"
+        disabled={disabled || same}
+        onClick={() => onSave([...selected].sort((a, b) => a - b))}
+      >
+        保存
+      </Button>
     </CardBlock>
   )
 }

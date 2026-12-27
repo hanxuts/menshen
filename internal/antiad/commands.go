@@ -247,7 +247,7 @@ func HandleAdCommand(b *core.Bot, conf store.BotChat, m *tg.Message, arg string)
 // 比 /check 严格得多：/check 只是跑一次判定（有模型开销），处置仍由矩阵
 // 决定；/ban 绕过判定直接删人禁言，对所有人开放等于把删消息的权力给了全群。
 func canMarkAd(b *core.Bot, chatID, uid int64) bool {
-	if b.IsMain(uid) || uid == b.Owner() {
+	if b.CanManageBot(uid, b.BotID()) {
 		return true
 	}
 	return IsChatAdmin(b, chatID, uid)

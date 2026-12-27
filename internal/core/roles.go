@@ -15,7 +15,7 @@ type Role int
 
 const (
 	RoleNone Role = iota
-	RoleSub       // 次级管理员：只碰自己名下的 bot 与群
+	RoleSub       // 次级管理员：只碰自己名下或协作管理的 bot 与群
 	RoleMain      // 主管理员：上游、模型、联合封禁、全部 bot
 )
 
@@ -45,7 +45,8 @@ func (sh *Shared) IsMain(uid int64) bool { return sh.RoleOf(uid) == RoleMain }
 // IsStaff 报告此人是否能进管理面板（主管或次管）。
 func (sh *Shared) IsStaff(uid int64) bool { return sh.RoleOf(uid) != RoleNone }
 
-// CanManageBot 报告此人能否管理该 bot：主管理员全通，次管只限自己名下。
+// CanManageBot 报告此人能否管理该 bot：主管理员全通，次管只限自己名下
+// 或被指派为协作次级管理员的 bot。
 //
 // 面板里每一个会改动状态的分支都要单独调它，不能只在导航层判一次：
 // callback_data 是客户端发上来的，任何人都能把别人 bot 的 id 拼进去。
@@ -54,7 +55,7 @@ func (sh *Shared) CanManageBot(uid, botID int64) bool {
 		return true
 	}
 	r, ok := sh.Cache.Snap().Bots[botID]
-	return ok && r.OwnerID == uid
+	return ok && r.Manages(uid)
 }
 
 // CanManageChat 报告此人能否管理某个 bot 在某群的配置。
@@ -118,10 +119,24 @@ func (sh *Shared) AddAdmin(uid int64, note string, by int64) error {
 // RemoveAdmin 移除次级管理员。
 //
 // 他名下的 bot **不删也不停** —— 那些 bot 正在群里工作，权限变更不该
-// 顺带让一批群失去防护。归属留在原处，主管理员可以在面板上改派或删除。
+// 顺带让一批群失去防护。归属留在原处，主管理员可以在面板上改派或删除；
+// 协作管理关系则随之解除，避免以后重新加回管理员时悄悄恢复旧权限。
 func (sh *Shared) RemoveAdmin(uid int64) error {
-	if _, err := sh.Store.Write.Exec(`DELETE FROM admins WHERE user_id=?`, uid); err != nil {
-		slog.Error("移除次级管理员失败", "uid", uid, "err", err)
+	tx, err := sh.Store.Write.Begin()
+	if err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM admins WHERE user_id=?`,
+		`DELETE FROM bot_admins WHERE user_id=?`,
+	} {
+		if _, err := tx.Exec(q, uid); err != nil {
+			tx.Rollback()
+			slog.Error("移除次级管理员失败", "uid", uid, "err", err)
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	return sh.Cache.Reload()

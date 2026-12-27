@@ -413,7 +413,8 @@ func miniState(sh *core.Shared, w http.ResponseWriter, uid int64, username strin
 	for _, rec := range snap.BotsOwnedBy(uid, main) {
 		bots = append(bots, map[string]any{
 			"bot_id": rec.BotID, "username": rec.Username, "label": rec.Label(),
-			"owner_id": rec.OwnerID, "enabled": rec.Enabled, "is_main": rec.IsMain,
+			"owner_id": rec.OwnerID, "admin_ids": append([]int64{}, rec.AdminIDs...),
+			"enabled": rec.Enabled, "is_main": rec.IsMain,
 			"so_models": rec.SoModels, "llm_models": rec.LLMModels,
 			"live": sh.Reg != nil && miniBotLive(sh, rec.BotID),
 		})
@@ -544,6 +545,9 @@ func miniState(sh *core.Shared, w http.ResponseWriter, uid int64, username strin
 			admins = append(admins, map[string]any{
 				"user_id": a.UserID, "note": a.Note})
 		}
+		sort.Slice(admins, func(i, j int) bool {
+			return admins[i]["user_id"].(int64) < admins[j]["user_id"].(int64)
+		})
 		out["admins"] = admins
 
 		// 归属候选：主管理员（配置）与次级管理员（库里），去重。
@@ -766,6 +770,29 @@ func miniBot(sh *core.Shared, w http.ResponseWriter, uid int64, body map[string]
 			miniErr(w, http.StatusInternalServerError, "保存失败")
 			return
 		}
+	case "admins":
+		if !sh.IsMain(uid) {
+			miniErr(w, http.StatusForbidden, "只有主管理员能配置次级管理员")
+			return
+		}
+		rec := sh.Cache.Snap().Bots[botID]
+		if rec == nil {
+			miniErr(w, http.StatusBadRequest, "该 bot 不存在")
+			return
+		}
+		if rec.IsMain {
+			miniErr(w, http.StatusBadRequest, "主 bot 不支持配置次级管理员")
+			return
+		}
+		ids, err := miniAdminIDList(body)
+		if err != nil {
+			miniFail(w, err, "保存失败")
+			return
+		}
+		if err := sh.SetBotAdmins(botID, ids); err != nil {
+			miniFail(w, err, "保存失败")
+			return
+		}
 	case "models":
 		if _, err := setBotModels(sh, uid, botID, miniStr(body, "which"),
 			miniStr(body, "value")); err != nil {
@@ -910,6 +937,43 @@ func miniChatBulk(sh *core.Shared, w http.ResponseWriter, botID int64, body map[
 	}
 	miniOK(w, map[string]any{"ok": true,
 		"note": fmt.Sprintf("已更新 %d 个群", updated)})
+}
+
+// miniAdminIDList 解析 bot admins 动作的 admin_ids（可为空数组）。
+func miniAdminIDList(body map[string]any) ([]int64, error) {
+	raw, ok := body["admin_ids"]
+	if !ok {
+		return nil, core.Bad("缺少 admin_ids")
+	}
+	arr, ok := raw.([]any)
+	if !ok {
+		return nil, core.Bad("admin_ids 必须是数组")
+	}
+	out := make([]int64, 0, len(arr))
+	for _, e := range arr {
+		var id int64
+		switch n := e.(type) {
+		case float64:
+			id = int64(n)
+		case int64:
+			id = n
+		case int:
+			id = int64(n)
+		case json.Number:
+			v, err := n.Int64()
+			if err != nil {
+				return nil, core.Bad("admin_ids 里有非数字项")
+			}
+			id = v
+		default:
+			return nil, core.Bad("admin_ids 里有非数字项")
+		}
+		if id <= 0 {
+			return nil, core.Bad("admin_ids 里有无效 user_id")
+		}
+		out = append(out, id)
+	}
+	return out, nil
 }
 
 // miniChatIDList 解析 bulk_update 的 chat_ids：必须是非空数组、最多 100 个；

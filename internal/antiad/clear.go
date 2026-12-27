@@ -95,7 +95,7 @@ func clearTargets(sh *core.Shared, actor int64) []clearTarget {
 	main := sh.IsMain(actor)
 	mine := func(botID int64) bool {
 		rec := snap.Bots[botID]
-		return rec != nil && !rec.IsMain && (main || rec.OwnerID == actor)
+		return rec != nil && !rec.IsMain && (main || rec.Manages(actor))
 	}
 	var out []clearTarget
 	eachActiveChat(sh, mine, func(bots []*core.Bot, chatID int64) {

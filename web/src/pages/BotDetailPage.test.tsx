@@ -161,6 +161,28 @@ describe('BotDetailPage', () => {
     expect(bodies[1]).toEqual({ bot_id: 2, action: 'remove' })
   })
 
+  it('次级管理员：多选并提交 bot action=admins', async () => {
+    useState(
+      stateWith({
+        admins: [
+          ...(mockState.admins ?? []),
+          { user_id: 201, note: '协管二' },
+        ],
+      }),
+    )
+    const bodies: Record<string, unknown>[] = []
+    capturePost('bot', bodies)
+    renderPage(<BotDetailPage botId={2} />)
+
+    fireEvent.click(await screen.findByText('次级管理员'))
+    fireEvent.click(screen.getByRole('checkbox', { name: '次级管理员 uid 200' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '次级管理员 uid 201' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0]).toEqual({ bot_id: 2, action: 'admins', admin_ids: [200, 201] })
+  })
+
   it('模型抽屉：勾选已启用模型并提交 bot action=models(which=so)', async () => {
     const bodies: Record<string, unknown>[] = []
     capturePost('bot', bodies)

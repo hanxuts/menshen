@@ -67,7 +67,9 @@ function countText(shown: number, total: number): string {
 /** ownChats 名下 bot 覆盖的群（专属组的生效群只能从这里圈）。 */
 function ownChats(state: State): Chat[] {
   const owned = new Set(
-    state.bots.filter((b) => b.owner_id === state.me.uid).map((b) => b.bot_id),
+    state.bots
+      .filter((b) => b.owner_id === state.me.uid || b.admin_ids.includes(state.me.uid))
+      .map((b) => b.bot_id),
   )
   return state.chats.filter((c) => owned.has(c.bot_id))
 }
@@ -450,6 +452,15 @@ export function ListsPage({ section }: { section?: string }) {
                   value={`uid ${b.owner_id}`}
                 />
               ))}
+            {bots.flatMap((b) =>
+              b.admin_ids.map((uid) => (
+                <ListRow
+                  key={`admin-${b.bot_id}-${uid}`}
+                  primary={`「${b.label}」次级管理员`}
+                  value={`uid ${uid}`}
+                />
+              )),
+            )}
             <ListRow
               primary="各群的群主与管理员"
               badge={<Badge tone="ok">判定时实时查询</Badge>}

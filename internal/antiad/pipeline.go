@@ -593,10 +593,13 @@ func adExempt(b *core.Bot, snap *store.Snapshot, chatID int64, u *tg.TGUser,
 	if u.IsBot && snap.BotSettingInt(b.BotID(), "antiad_judge_bots", 1) != 1 {
 		return true
 	}
-	// 主管理员与本 bot 的归属人豁免：他们要能在群里说话而不被本服务
-	// 拦下。其他次级管理员不豁免 —— 他管的是自己的群，
-	// 在别人的群里他就是个普通成员。
-	if b.IsMain(u.ID) || u.ID == b.Owner() {
+	// 主管理员与本 bot 的归属人/协作次级管理员豁免：他们要能在群里说话
+	// 而不被本服务拦下。其他次级管理员不豁免 —— 他管的是别的群，
+	// 在本 bot 的群里他就是个普通成员。
+	if b.IsMain(u.ID) {
+		return true
+	}
+	if rec := snap.Bots[b.BotID()]; rec != nil && rec.Manages(u.ID) {
 		return true
 	}
 	if slices.Contains(snap.BotSettingInt64List(b.BotID(), "antiad_exempt_users"), u.ID) {

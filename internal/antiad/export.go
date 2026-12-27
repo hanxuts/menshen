@@ -267,7 +267,7 @@ func exportBotIDs(sh *core.Shared, actor int64) []int64 {
 	snap := sh.Cache.Snap()
 	ids := make([]int64, 0, 2)
 	for id, rec := range snap.Bots {
-		if rec != nil && !rec.IsMain && rec.OwnerID == actor {
+		if rec != nil && !rec.IsMain && rec.Manages(actor) {
 			ids = append(ids, id)
 		}
 	}

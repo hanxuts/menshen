@@ -193,3 +193,103 @@ func TestMiniBotModelsMainOnly(t *testing.T) {
 		t.Fatalf("次管配模型应 403，得到 %d：%s", w.Code, w.Body.String())
 	}
 }
+
+// TestMiniBotAdmins：主管理员为一个 bot 配置多个次级管理员，协管获得
+// 该 bot 的管理权限；非主管理员不能改名单，非法 uid 与主 bot 被拒。
+func TestMiniBotAdmins(t *testing.T) {
+	reg, b := testutil.NewTestRegistry(t, nil)
+	sh := b.Shared
+	testutil.RegisterMainTestBot(t, sh, testutil.TestToken, testutil.TestBotID, 777)
+	testutil.RegisterTestBot(t, sh, testToken2, 43, 777)
+	for _, uid := range []int64{888, 999} {
+		if err := sh.AddAdmin(uid, "协管", 777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg.LoadAll()
+	env := &miniTestEnv{t: t, h: MiniAppHandler(sh), now: time.Now().Unix()}
+	mainInit := env.adminInit()
+	subInit := signInitData(t, testToken2, map[string]string{
+		"auth_date": strconv.FormatInt(env.now, 10), "user": `{"id":888}`})
+	otherInit := signInitData(t, testToken2, map[string]string{
+		"auth_date": strconv.FormatInt(env.now, 10), "user": `{"id":999}`})
+
+	type botState struct {
+		BotID    int64   `json:"bot_id"`
+		AdminIDs []int64 `json:"admin_ids"`
+	}
+	var state struct {
+		Bots []botState `json:"bots"`
+	}
+	botInState := func(initData string, botID int64) (botState, bool) {
+		t.Helper()
+		w := miniDo(t, env.h, testToken2, initData, 43, "state", nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("state 应 200，得到 %d：%s", w.Code, w.Body.String())
+		}
+		state = struct {
+			Bots []botState `json:"bots"`
+		}{}
+		if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil {
+			t.Fatal(err)
+		}
+		for _, bot := range state.Bots {
+			if bot.BotID == botID {
+				return bot, true
+			}
+		}
+		return botState{}, false
+	}
+
+	// 非管理员 uid 与主 bot 都拒绝。
+	w := miniDo(t, env.h, testutil.TestToken, mainInit, testutil.TestBotID, "bot",
+		map[string]any{"bot_id": 43, "action": "admins", "admin_ids": []any{12345}})
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("添加非管理员应 400，得到 %d：%s", w.Code, w.Body.String())
+	}
+	w = miniDo(t, env.h, testutil.TestToken, mainInit, testutil.TestBotID, "bot",
+		map[string]any{"bot_id": testutil.TestBotID, "action": "admins", "admin_ids": []any{}})
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("主 bot 配置协管应 400，得到 %d：%s", w.Code, w.Body.String())
+	}
+
+	// 主管理员一次指派两个次级管理员。
+	w = miniDo(t, env.h, testutil.TestToken, mainInit, testutil.TestBotID, "bot",
+		map[string]any{"bot_id": 43, "action": "admins", "admin_ids": []int64{888, 999}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("配置协管应 200，得到 %d：%s", w.Code, w.Body.String())
+	}
+	if got := sh.Cache.Snap().Bots[43].AdminIDs; len(got) != 2 || got[0] != 888 || got[1] != 999 {
+		t.Fatalf("快照协管 = %v，期望 [888 999]", got)
+	}
+	if bot, ok := botInState(subInit, 43); !ok || len(bot.AdminIDs) != 2 {
+		t.Errorf("协管 888 的 state 应包含 bot 43 与 admin_ids=%v，得到 ok=%v %+v",
+			bot.AdminIDs, ok, bot)
+	}
+	if bot, ok := botInState(otherInit, 43); !ok || len(bot.AdminIDs) != 2 {
+		t.Errorf("协管 999 的 state 应包含 bot 43 与 admin_ids=%v，得到 ok=%v %+v",
+			bot.AdminIDs, ok, bot)
+	}
+
+	// 协管可以管理该 bot 的参数，但不能自己改协管名单。
+	w = miniDo(t, env.h, testToken2, subInit, 43, "set",
+		map[string]any{"scope": "bot", "bot_id": 43, "key": "antiad_cold", "value": "1"})
+	if w.Code != http.StatusOK {
+		t.Errorf("协管改 bot 参数应 200，得到 %d：%s", w.Code, w.Body.String())
+	}
+	w = miniDo(t, env.h, testToken2, subInit, 43, "bot",
+		map[string]any{"bot_id": 43, "action": "admins", "admin_ids": []int64{888}})
+	if w.Code != http.StatusForbidden {
+		t.Errorf("协管改协管名单应 403，得到 %d：%s", w.Code, w.Body.String())
+	}
+
+	// 移除 999 后，他不再看到该 bot。
+	w = miniDo(t, env.h, testutil.TestToken, mainInit, testutil.TestBotID, "bot",
+		map[string]any{"bot_id": 43, "action": "admins", "admin_ids": []int64{888}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("移除协管应 200，得到 %d：%s", w.Code, w.Body.String())
+	}
+	if _, ok := botInState(otherInit, 43); ok {
+		t.Error("被移除的协管不该再看到该 bot")
+	}
+}

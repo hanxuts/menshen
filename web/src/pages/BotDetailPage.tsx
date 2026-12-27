@@ -1,6 +1,7 @@
 // 机器人详情：
 // - 启用 Switch 用乐观更新（失败回滚 + toast）；
 // - 归属改派（仅主管理员、非主 bot）走底部抽屉选 owner_opts；
+// - 次级管理员多选（仅主管理员、非主 bot）走底部抽屉；
 // - 模型卡仅主管理员可编辑（已登记且启用的模型快选），次管只读；
 // - 参数覆盖卡只渲染 specs∩覆盖表（antiad/both 分组），行内智能控件 + 恢复全局；
 // - `管理其群组` 带 bot 过滤切到群组页；危险区移除该 bot（ActionSheet）。
@@ -32,6 +33,7 @@ import {
 } from '../components/mobile'
 import { Badge } from '../components/ui'
 import { Button } from '../components/ui/button'
+import { Checkbox } from '../components/ui/checkbox'
 import { Input } from '../components/ui/input'
 import { Label } from '../components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
@@ -63,6 +65,7 @@ export function BotDetailPage({ botId }: { botId: number }) {
 
   const enableMut = useOptimisticMiniMutation('bot')
   const ownerMut = useBotMutation()
+  const adminsMut = useBotMutation()
   const modelsMut = useBotMutation()
   const removeMut = useBotMutation()
   const setMut = useSetMutation()
@@ -70,6 +73,8 @@ export function BotDetailPage({ botId }: { botId: number }) {
 
   const [ownerOpen, setOwnerOpen] = useState(false)
   const [ownerID, setOwnerID] = useState(0)
+  const [adminsOpen, setAdminsOpen] = useState(false)
+  const [adminIDs, setAdminIDs] = useState<number[]>([])
   const [modelWhich, setModelWhich] = useState<'so' | 'llm' | null>(null)
   const [modelText, setModelText] = useState('')
   const [addOpen, setAddOpen] = useState(false)
@@ -102,6 +107,14 @@ export function BotDetailPage({ botId }: { botId: number }) {
 
   const ownerOpt = (state.data.owner_opts ?? []).find((o) => o.user_id === bot.owner_id)
   const ownerText = ownerOpt ? `${ownerOpt.label} · ${bot.owner_id}` : `uid ${bot.owner_id}`
+  const adminLabel = (id: number) => {
+    const admin = (state.data.admins ?? []).find((a) => a.user_id === id)
+    return admin?.note ? `uid ${id}（${admin.note}）` : `uid ${id}`
+  }
+  const adminText = bot.admin_ids.length > 0
+    ? bot.admin_ids.map(adminLabel).join('、')
+    : '未设置'
+  const adminCandidates = (state.data.admins ?? []).filter((a) => a.user_id !== bot.owner_id)
 
   const setPending = setMut.isPending || optimisticSet.isPending
 
@@ -128,6 +141,27 @@ export function BotDetailPage({ botId }: { botId: number }) {
         onSuccess: (resp) => {
           toast(resp.note ?? '已改派')
           setOwnerOpen(false)
+        },
+        onError: (err) => toast(err.message),
+      },
+    )
+  }
+
+  const toggleAdmin = (id: number) => {
+    setAdminIDs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+
+  const submitAdmins = () => {
+    adminsMut.mutate(
+      {
+        bot_id: botId,
+        action: 'admins',
+        admin_ids: [...adminIDs].sort((a, b) => a - b),
+      },
+      {
+        onSuccess: (resp) => {
+          toast(resp.note ?? '已保存')
+          setAdminsOpen(false)
         },
         onError: (err) => toast(err.message),
       },
@@ -333,6 +367,21 @@ export function BotDetailPage({ botId }: { botId: number }) {
             }}
           />
         )}
+        {!bot.is_main && (
+          main ? (
+            <SettingRow
+              label="次级管理员"
+              hint="点此添加或移除可共同管理该 bot 的次级管理员"
+              value={adminText}
+              onClick={() => {
+                setAdminIDs([...bot.admin_ids])
+                setAdminsOpen(true)
+              }}
+            />
+          ) : (
+            <ListRow primary="次级管理员" value={adminText} />
+          )
+        )}
         <SettingRow
           label="管理其群组"
           hint="跳到群组页并只看这台 bot 的群"
@@ -459,8 +508,50 @@ export function BotDetailPage({ botId }: { botId: number }) {
           </SelectContent>
         </Select>
         <p className="mt-2 text-[13px] leading-[1.6] text-muted-foreground">
-          改派后，该 bot 的配置只能由新的归属人与主管理员管理。
+          改派后，该 bot 由新的归属人、次级管理员与主管理员共同管理。
         </p>
+      </FormDrawer>
+
+      <FormDrawer
+        open={adminsOpen}
+        onClose={() => setAdminsOpen(false)}
+        title="次级管理员"
+        pending={adminsMut.isPending}
+        submitText="保存"
+        onSubmit={submitAdmins}
+      >
+        <p className="text-[13px] leading-[1.6] text-muted-foreground">
+          被选中的次级管理员可管理该 bot 的群组、参数、记录与移除；不能修改全局设置、上游渠道和模型。
+        </p>
+        {state.data.admins?.some((a) => a.user_id === bot.owner_id) && (
+          <p className="mt-2 text-[13px] leading-[1.6] text-muted-foreground">
+            归属人 uid {bot.owner_id} 自带管理权限，无需重复勾选。
+          </p>
+        )}
+        <div className="mt-3 grid gap-1">
+          {adminCandidates.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              还没有其他次级管理员，请先在「我的 → 名单 → 次级管理员」添加。
+            </p>
+          ) : (
+            adminCandidates.map((admin) => (
+              <label
+                key={admin.user_id}
+                className="flex items-center gap-2 rounded-md px-1 py-2 text-[15px]"
+              >
+                <Checkbox
+                  checked={adminIDs.includes(admin.user_id)}
+                  aria-label={`次级管理员 uid ${admin.user_id}`}
+                  onCheckedChange={() => toggleAdmin(admin.user_id)}
+                />
+                <span className="flex-1">uid {admin.user_id}</span>
+                <span className="text-[13px] text-muted-foreground">
+                  {admin.note || '无备注'}
+                </span>
+              </label>
+            ))
+          )}
+        </div>
       </FormDrawer>
 
       <FormDrawer

@@ -367,6 +367,28 @@ func (b *Bot) Shutdown() {
 // Owner 返回这个 bot 的归属人。
 func (b *Bot) Owner() int64 { return b.OwnerID.Load() }
 
+// Managers 返回本 bot 的管理员：归属人优先，其后是协作次级管理员。
+func (b *Bot) Managers() []int64 {
+	if b.Cache != nil {
+		if rec := b.Cache.Snap().Bots[b.BotID()]; rec != nil {
+			out := make([]int64, 0, len(rec.AdminIDs)+1)
+			if rec.OwnerID != 0 {
+				out = append(out, rec.OwnerID)
+			}
+			for _, uid := range rec.AdminIDs {
+				if uid != 0 && uid != rec.OwnerID && !slices.Contains(out, uid) {
+					out = append(out, uid)
+				}
+			}
+			return out
+		}
+	}
+	if o := b.Owner(); o != 0 {
+		return []int64{o}
+	}
+	return nil
+}
+
 // IsMainBot 报告本实例是不是配置里的主 bot。
 //
 // 主 bot 只做配置管理与接入其他 bot：不入群、不判定广告，被拉进群自动退出。
@@ -379,14 +401,11 @@ func (b *Bot) IsMainBot() bool {
 
 // AlertTargets 返回这次告警该私聊谁。
 //
-// 归属人一定收到（bot 是他的，群也是他管的）；主管理员默认**不**收 ——
-// 服务分发出去之后，每个次管的群都往主管私聊里灌等于把它变成日志流。
+// 归属人与协作次级管理员都收到（bot 由他们共同管理）；主管理员默认**不**收
+// —— 服务分发出去之后，每个次管的群都往主管私聊里灌等于把它变成日志流。
 // 想收的话打开 alert_copy_main。
 func (b *Bot) AlertTargets() []int64 {
-	out := []int64{}
-	if o := b.Owner(); o != 0 {
-		out = append(out, o)
-	}
+	out := b.Managers()
 	if b.Cache.Snap().SettingInt("alert_copy_main", 0) == 1 {
 		for _, id := range b.Cfg.AdminIDs {
 			if !slices.Contains(out, id) {

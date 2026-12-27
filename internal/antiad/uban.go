@@ -50,7 +50,7 @@ func UbanEverywhere(sh *core.Shared, actor, uid int64) UbanResult {
 	main := sh.IsMain(actor)
 	mine := func(botID int64) bool {
 		rec := snap.Bots[botID]
-		return rec != nil && !rec.IsMain && (main || rec.OwnerID == actor)
+		return rec != nil && !rec.IsMain && (main || rec.Manages(actor))
 	}
 	type target struct {
 		chatID int64

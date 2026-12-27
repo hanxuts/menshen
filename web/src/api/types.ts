@@ -16,6 +16,8 @@ export interface Bot {
   username: string;
   label: string;
   owner_id: number;
+  /** 归属人之外的协作次级管理员 uid（按升序）。 */
+  admin_ids: number[];
   enabled: boolean;
   is_main: boolean;
   so_models: string[];

@@ -108,7 +108,7 @@ func punishEverywhere(sh *core.Shared, actor, uid int64, mode, reason string) pu
 	main := sh.IsMain(actor)
 	mine := func(botID int64) bool {
 		rec := snap.Bots[botID]
-		return rec != nil && !rec.IsMain && (main || rec.OwnerID == actor)
+		return rec != nil && !rec.IsMain && (main || rec.Manages(actor))
 	}
 
 	var out punishScope

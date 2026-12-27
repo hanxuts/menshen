@@ -55,6 +55,16 @@ CREATE TABLE IF NOT EXISTS bots (
 CREATE INDEX IF NOT EXISTS idx_bots_owner ON bots(owner_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_bots_botid ON bots(bot_id);
 
+-- 除归属人外的协作次级管理员：一个 bot 可指派多个。
+-- 归属人仍以 bots.owner_id 记；这里只存额外成员，读侧合并去重。
+CREATE TABLE IF NOT EXISTS bot_admins (
+  bot_id     INTEGER NOT NULL,
+  user_id    INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (bot_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_admins_user ON bot_admins(user_id);
+
 -- bot 在某群的生效配置。取代了早先那个全局的 antiad_chats 列表。
 -- dryrun 下沉到每群是刻意的：新加的群先演练、老群已转正式，是最常见的形态，
 -- 一个全局开关做不到这件事。

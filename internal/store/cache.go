@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -239,6 +240,8 @@ type BotRec struct {
 	BotID    int64
 	Username string
 	OwnerID  int64
+	// AdminIDs 是归属人之外的协作次级管理员（按 user_id 升序）。
+	AdminIDs []int64
 	// SoModels / LLMModels 是判定模型列表（按重试顺序），空表示沿用全局。
 	// 每项形如 <上游名>/<模型ID>；旧单值列读出来会并成单元素列表。
 	// 只有主管理员能改——模型直接决定判定质量与开销。
@@ -249,6 +252,12 @@ type BotRec struct {
 	// IsMain 表示这是配置里的主 bot：只做配置管理与接入其他 bot，
 	// 不入群、不判定广告（被拉进群会自动退出）。
 	IsMain bool
+}
+
+// Manages 报告 uid 是否可管理本 bot：归属人或协作次级管理员。
+// 主管理员不在此列，由调用方另行判断。
+func (r *BotRec) Manages(uid int64) bool {
+	return r.OwnerID == uid || slices.Contains(r.AdminIDs, uid)
 }
 
 // Label 返回面板上展示用的名字，绝不含 token。
@@ -557,11 +566,12 @@ func listOrSingle(list, single string) []string {
 	return []string{}
 }
 
-// botsOwnedBy 返回某人名下的 bot。主管理员传 mainAdmin 取全部。
+// BotsOwnedBy 返回某人名下的 bot（含被指派为协作次级管理员的 bot）。
+// 主管理员传 all=true 取全部。
 func (s *Snapshot) BotsOwnedBy(uid int64, all bool) []*BotRec {
 	out := make([]*BotRec, 0, len(s.Bots))
 	for _, r := range s.Bots {
-		if all || r.OwnerID == uid {
+		if all || r.Manages(uid) {
 			out = append(out, r)
 		}
 	}
@@ -726,8 +736,8 @@ func (c *Cache) loadSettings(snap *Snapshot, q rowQueryer) error {
 	return rows.Err()
 }
 
-// loadTenancy 加载多租户那四张表：bots / bot_chats / bot_settings / admins，
-// 外加联合封禁名单。
+// loadTenancy 加载多租户表：bots / bot_admins / bot_chats / bot_settings /
+// admins，外加联合封禁名单。
 func (c *Cache) loadTenancy(snap *Snapshot, q rowQueryer) error {
 	rows, err := q.Query(`SELECT token,bot_id,username,owner_id,
 		so_model,llm_model,enabled,created_at,is_main,so_models,llm_models
@@ -747,10 +757,30 @@ func (c *Cache) loadTenancy(snap *Snapshot, q rowQueryer) error {
 		}
 		r.Enabled = en == 1
 		r.IsMain = main == 1
+		r.AdminIDs = []int64{}
 		r.SoModels = listOrSingle(soModels, soModel)
 		r.LLMModels = listOrSingle(llmModels, llmModel)
 		snap.Bots[r.BotID] = r
 		snap.BotTokens[r.Token] = r
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	rows, err = q.Query(`SELECT bot_id,user_id FROM bot_admins ORDER BY bot_id,user_id`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var botID, uid int64
+		if err := rows.Scan(&botID, &uid); err != nil {
+			rows.Close()
+			return err
+		}
+		if rec := snap.Bots[botID]; rec != nil && uid != 0 && uid != rec.OwnerID {
+			rec.AdminIDs = append(rec.AdminIDs, uid)
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {

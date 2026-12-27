@@ -202,3 +202,61 @@ func TestMainBotCannotBeDisabledOrRemoved(t *testing.T) {
 		t.Errorf("被拒绝后主 bot 的记录应原样保留，得到 %+v", rec)
 	}
 }
+
+// TestSetBotAdmins 验证协作次级管理员的增删、与归属改派的联动，以及
+// 被移除管理员时协管关系的清理。
+func TestSetBotAdmins(t *testing.T) {
+	_, b := testutil.NewTestRegistry(t, nil)
+	sh := b.Shared
+	for _, uid := range []int64{888, 999} {
+		if err := sh.AddAdmin(uid, "协管", 777); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 归属人与主管理员会被忽略，其余去重排序；协作管理员可以管理 bot。
+	if err := sh.SetBotAdmins(b.BotID(), []int64{999, 888, 777, 888}); err != nil {
+		t.Fatalf("SetBotAdmins: %v", err)
+	}
+	rec := sh.Cache.Snap().Bots[b.BotID()]
+	if !slices.Equal(rec.AdminIDs, []int64{888, 999}) {
+		t.Fatalf("AdminIDs = %v，期望 [888 999]", rec.AdminIDs)
+	}
+	if !sh.CanManageBot(888, b.BotID()) || !sh.CanManageBot(999, b.BotID()) {
+		t.Error("协作次级管理员应能管理该 bot")
+	}
+	if got := len(sh.Cache.Snap().BotsOwnedBy(888, false)); got != 1 {
+		t.Errorf("协作管理员名下应看到 1 个 bot，得到 %d", got)
+	}
+	if got := b.AlertTargets(); !slices.Equal(got, []int64{777, 888, 999}) {
+		t.Errorf("告警对象 = %v，期望含归属人与全部协管", got)
+	}
+
+	// 改派给原协管：他从协管名单移入归属人，不再重复出现。
+	if err := sh.SetBotOwner(b.BotID(), 888); err != nil {
+		t.Fatalf("SetBotOwner: %v", err)
+	}
+	rec = sh.Cache.Snap().Bots[b.BotID()]
+	if rec.OwnerID != 888 || !slices.Equal(rec.AdminIDs, []int64{999}) {
+		t.Errorf("改派后 owner=%d admin=%v，期望 owner=888 admin=[999]",
+			rec.OwnerID, rec.AdminIDs)
+	}
+	if got := b.AlertTargets(); !slices.Equal(got, []int64{888, 999}) {
+		t.Errorf("改派后告警对象 = %v，期望 [888 999]", got)
+	}
+
+	// 主管理员不能作为协管添加。
+	if err := sh.SetBotAdmins(b.BotID(), []int64{777}); err == nil {
+		t.Error("添加主管理员为次级管理员应被拒绝")
+	}
+	// 移除次级管理员时清理其协管关系，避免以后重新加回时恢复旧权限。
+	if err := sh.RemoveAdmin(999); err != nil {
+		t.Fatal(err)
+	}
+	if sh.CanManageBot(999, b.BotID()) {
+		t.Error("移除管理员后不应继续拥有协作管理权限")
+	}
+	if got := sh.Cache.Snap().Bots[b.BotID()].AdminIDs; len(got) != 0 {
+		t.Errorf("移除管理员后协管名单应清空，得到 %v", got)
+	}
+}

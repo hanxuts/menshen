@@ -116,6 +116,18 @@ describe('ListsPage 可见性', () => {
     expect(screen.getByText('各群的群主与管理员')).toBeInTheDocument()
     expect(screen.getByText('普通 bot（工具 bot）')).toBeInTheDocument()
   })
+
+  it('默认豁免同时列出协作次级管理员', async () => {
+    useState(
+      stateWith({
+        bots: mockState.bots.map((b) =>
+          b.bot_id === 1 ? { ...b, admin_ids: [200] } : b,
+        ),
+      }),
+    )
+    renderPage(<ListsPage />)
+    expect(await screen.findByText('「门神小助手」次级管理员')).toBeInTheDocument()
+  })
 })
 
 describe('ListsPage 四处搜索（本地过滤 + 焦点不丢）', () => {

@@ -236,16 +236,18 @@ func upstreamFor(snap *store.Snapshot, ep upstream.Endpoint, model string) []*up
 	return nil
 }
 
-// upstreamNotifier 返回把上游异常告警发给 bot 归属人与全部主管理员的函数。
-// 上游是主管理员配置的，只有他能修；归属人则要知道自己的群正在漏判。
+// upstreamNotifier 返回把上游异常告警发给 bot 管理员与全部主管理员的函数。
+// 上游是主管理员配置的，只有他能修；bot 管理员则要知道自己的群正在漏判。
 // 没有可发的对象时返回 nil，调用方据此跳过告警。
 func upstreamNotifier(b *core.Bot) func(string) {
 	if b == nil {
 		return nil
 	}
 	targets := make([]int64, 0, len(b.Cfg.AdminIDs)+1)
-	if o := b.Owner(); o != 0 {
-		targets = append(targets, o)
+	for _, id := range b.Managers() {
+		if id != 0 && !slices.Contains(targets, id) {
+			targets = append(targets, id)
+		}
 	}
 	for _, id := range b.Cfg.AdminIDs {
 		if !slices.Contains(targets, id) {
