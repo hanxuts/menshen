@@ -107,8 +107,9 @@ func (sh *Shared) AddAdmin(uid int64, note string, by int64) error {
 	if err := sh.Cache.Reload(); err != nil {
 		return err
 	}
-	// 立刻给新管理员补挂 Mini App 菜单按钮：按钮是 per-chat 的，必须由
-	// bot 主动设置，等到下次重启才挂的话他点菜单也进不去配置台。
+	// 立刻给新管理员在他能管理的 bot 上补挂 Mini App 菜单按钮：按钮是
+	// per-chat 的，必须由 bot 主动设置。未管理的 bot 由
+	// RegisterMiniAppButtonFor 的权限检查跳过，不会向无关私聊发请求。
 	// 异步：调用方卡在一条 TG 回调的响应路径上，而每个 bot 一次往返。
 	if sh.Reg != nil {
 		go sh.Reg.Each(func(b *Bot) { b.RegisterMiniAppButtonFor(uid) })

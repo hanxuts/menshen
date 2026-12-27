@@ -700,21 +700,31 @@ func (b *Bot) RegisterCommands() {
 		slog.Warn("注册群命令菜单失败", "tg_error", desc)
 	}
 
-	for _, id := range b.staffIDs() {
+	for _, id := range b.adminTargets() {
 		b.registerAdminCommands(id)
 	}
 	b.registerMiniAppButton()
 }
 
-// staffIDs 返回主管理员与次级管理员（去重），两者都应有管理员命令菜单
-// 和 Mini App 菜单按钮。
-func (b *Bot) staffIDs() []int64 {
-	ids := append([]int64{}, b.Cfg.AdminIDs...)
-	if b.Cache != nil {
-		for id := range b.Cache.Snap().Admins {
-			if !slices.Contains(ids, id) {
-				ids = append(ids, id)
-			}
+// adminTargets 返回本 bot 该注册管理员命令菜单与 Mini App 按钮的人：
+// 主管理员，以及本 bot 的归属人与协作次级管理员。未管理本 bot 的次级
+// 管理员不注册——他们只在自己的 bot 私聊里需要菜单入口。
+func (b *Bot) adminTargets() []int64 {
+	if b.Cache == nil {
+		return append([]int64{}, b.Cfg.AdminIDs...)
+	}
+	candidates := append([]int64{}, b.Cfg.AdminIDs...)
+	if rec := b.Cache.Snap().Bots[b.BotID()]; rec != nil {
+		candidates = append(candidates, rec.OwnerID)
+		candidates = append(candidates, rec.AdminIDs...)
+	}
+	ids := make([]int64, 0, len(candidates))
+	for _, id := range candidates {
+		if id == 0 || slices.Contains(ids, id) {
+			continue
+		}
+		if b.IsStaff(id) && b.CanManageBot(id, b.BotID()) {
+			ids = append(ids, id)
 		}
 	}
 	return ids
@@ -725,7 +735,7 @@ func (b *Bot) staffIDs() []int64 {
 // 按钮是 per-chat 的，必须由 bot 主动设置。新增次级管理员时立刻补一次，
 // 否则他要等到下次重启才收到按钮——点菜单也打不开配置台。
 func (b *Bot) RegisterMiniAppButtonFor(uid int64) {
-	if b.Cfg.PublicURL == "" {
+	if b.Cfg.PublicURL == "" || !b.IsStaff(uid) || !b.CanManageBot(uid, b.BotID()) {
 		return
 	}
 	if _, done := b.miniAppDone.Load(uid); done {
@@ -748,7 +758,7 @@ func (b *Bot) RegisterMiniAppButtonFor(uid int64) {
 	b.miniAppDone.Store(uid, true)
 }
 
-// registerMiniAppButton 给所有管理员挂上 Mini App 的菜单按钮。
+// registerMiniAppButton 给本 bot 的管理员挂上 Mini App 的菜单按钮。
 //
 // 只挂在管理员的私聊里：服务端还会再验一遍 initData 与权限，但按钮本身
 // 不该出现在普通用户的界面上。需要 public_url（Mini App 只在 webhook 模式存在）。
@@ -756,7 +766,7 @@ func (b *Bot) registerMiniAppButton() {
 	if b.Cfg.PublicURL == "" {
 		return
 	}
-	for _, id := range b.staffIDs() {
+	for _, id := range b.adminTargets() {
 		b.RegisterMiniAppButtonFor(id)
 	}
 }
@@ -794,9 +804,9 @@ func (b *Bot) registerAdminCommands(id int64) {
 		"admin", id, "tg_error", desc)
 }
 
-// EnsureAdminCommands 在管理员交互时补注册，只成功一次。
+// EnsureAdminCommands 在能管理本 bot 的管理员交互时补注册，只成功一次。
 func (b *Bot) EnsureAdminCommands(id int64) {
-	if !b.IsStaff(id) {
+	if !b.IsStaff(id) || !b.CanManageBot(id, b.BotID()) {
 		return
 	}
 	if _, done := b.adminCmdsDone.Load(id); !done {

@@ -155,13 +155,13 @@ func TestFinishSetupWaitsForPendingDrop(t *testing.T) {
 	}
 }
 
-// TestAddAdminRegistersMiniAppButton：新加的次级管理员要立刻收到 Mini App
-// 菜单按钮。按钮是 per-chat 的、必须由 bot 主动设置，等到下次重启才挂的话
-// 他点了菜单也进不去配置台。
+// TestAddAdminRegistersMiniAppButton：新加的次级管理员在已归属自己的 bot 上
+// 要立刻收到 Mini App 菜单按钮。按钮是 per-chat 的、必须由 bot 主动设置，
+// 等到下次重启才挂的话他点了菜单也进不去配置台。
 func TestAddAdminRegistersMiniAppButton(t *testing.T) {
 	sh := newCoreTestShared(t)
 	sh.Cfg.PublicURL = "https://ad.example.com"
-	insertCoreBot(t, sh, "123456789:AAcoretest_token_0000000000000004", 42, 777)
+	insertCoreBot(t, sh, "123456789:AAcoretest_token_0000000000000004", 42, 888)
 	fake := &countingTG{}
 	sh.TransportFor = func(string) tg.Transport { return fake }
 	reg := NewRegistry(sh, make(chan struct{}), nil)
