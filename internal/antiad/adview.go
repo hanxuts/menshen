@@ -122,8 +122,9 @@ func logViewDataOf(sh *core.Shared, id int64) (map[string]any, bool) {
 		"text":       MaskSensitive(row.Text), "verdict": row.Verdict,
 		"confidence": row.Confidence,
 		"decider":    row.Decider, "kind": row.Kind,
-		"action": row.Action, "action_label": ActionLabel(row.Action),
-		"reason": MaskSensitive(row.Reason), "created": formatTS(sh, row.CreatedAt),
+		"action": row.Action, "action_label": ActionLabelFor(row.Action, row.MuteMinutes),
+		"mute_minutes": row.MuteMinutes,
+		"reason":       MaskSensitive(row.Reason), "created": formatTS(sh, row.CreatedAt),
 		// 初判与复判各自的原始结论分开给（见 verdictStage）：页面据此对照
 		// 两级，而不是只看被复判覆盖后的最终结论。历史行可能为空。
 		"so_verdict":  row.SoStage(),
@@ -163,22 +164,23 @@ func logViewDataOf(sh *core.Shared, id int64) (map[string]any, bool) {
 	}
 
 	logs := []map[string]any{}
-	rows, err = sh.Store.Read.Query(`SELECT id,verdict,confidence,action,created_at
+	rows, err = sh.Store.Read.Query(`SELECT id,verdict,confidence,action,mute_minutes,created_at
 		FROM antiad_log WHERE chat_id=? AND user_id=? ORDER BY id DESC LIMIT 30`,
 		row.ChatID, row.UserID)
 	if err == nil {
 		for rows.Next() {
 			var (
-				lid, at int64
-				verdict string
-				conf    float64
-				action  string
+				lid, at, muteMinutes int64
+				verdict              string
+				conf                 float64
+				action               string
 			)
-			if rows.Scan(&lid, &verdict, &conf, &action, &at) == nil {
+			if rows.Scan(&lid, &verdict, &conf, &action, &muteMinutes, &at) == nil {
 				logs = append(logs, map[string]any{
 					"id": lid, "verdict": verdict, "confidence": conf,
-					"action": action, "action_label": ActionLabel(action),
-					"at": at, "time": formatTS(sh, at),
+					"action": action, "action_label": ActionLabelFor(action, muteMinutes),
+					"mute_minutes": muteMinutes,
+					"at":           at, "time": formatTS(sh, at),
 				})
 			}
 		}
@@ -315,6 +317,7 @@ type appealViewLog struct {
 	Verdict     string  `json:"verdict"`
 	Conf        float64 `json:"confidence"`
 	Action      string  `json:"action"`
+	MuteMinutes int64   `json:"mute_minutes"`
 	ActionLabel string  `json:"action_label"`
 	Reason      string  `json:"reason"`
 	At          int64   `json:"at"`

@@ -549,6 +549,35 @@ func logAction(act adAction, dryrun bool) string {
 	return act.Name
 }
 
+// actionMuteMinutes 把动作换算成实际禁言时长（分钟）：0 = 永久，>0 = 限时，
+// MuteUnknown = 不涉及禁言。与 ApplyAction 的取值保持同一口径，落进流水后
+// 页面与告警都按它展示，不再拿当前设置或复判意见顶替。
+func actionMuteMinutes(b *core.Bot, snap *store.Snapshot, act adAction) int64 {
+	if act.Ban {
+		return MuteUnknown
+	}
+	if act.Mute {
+		switch {
+		case act.Temp:
+			return int64(tempMute / time.Minute)
+		case act.MuteFor == mutePermanent:
+			return 0
+		case act.MuteFor > 0:
+			return int64(act.MuteFor / time.Minute)
+		default:
+			minutes := snap.BotSettingInt(b.BotID(), "antiad_mute_minutes", 1440)
+			if minutes <= 0 {
+				return 0
+			}
+			return minutes
+		}
+	}
+	if act.Short {
+		return int64(tempMute / time.Minute)
+	}
+	return MuteUnknown
+}
+
 // logNote 是记进流水的处置说明：失败说明之外注明连带删除，演练期写“本应”。
 // 不进告警：告警把 note 当失败说明渲染。
 func logNote(act adAction, note string, dryrun bool) string {
@@ -656,7 +685,8 @@ func actOnVerdict(b *core.Bot, snap *store.Snapshot, conf store.BotChat, m *tg.M
 		act.Delete, act.Name = true, "deleted"
 	}
 	logID := logAd(b, m, v, logAction(act, dryrun),
-		joinNotes(firstNote(pre, preNote, dryrun), logNote(act, note, dryrun)))
+		joinNotes(firstNote(pre, preNote, dryrun), logNote(act, note, dryrun)),
+		actionMuteMinutes(b, snap, act))
 
 	// 演练期的判定不该污染真实画像：切回正式模式后，这些人的 prior_ad_hits
 	// 应该还是干净的。复判判为正常的也不算。

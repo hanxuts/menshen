@@ -409,7 +409,8 @@ func HandleBanAdCommand(b *core.Bot, conf store.BotChat, m *tg.Message, arg stri
 	note := ApplyAction(b, target, act, conf.Dryrun)
 	// 对方已被封禁出群时禁言那一步被跳过：流水仍记封禁，不降级成禁言。
 	act = withPunish(act, muteSkippedBanned(note))
-	logID := logAd(b, target, v, logAction(act, conf.Dryrun), note)
+	logID := logAd(b, target, v, logAction(act, conf.Dryrun), note,
+		actionMuteMinutes(b, snap, act))
 
 	if !conf.Dryrun {
 		// 人工标记广告后，之前的资料放行作废：否则这份资料还能继续挡
@@ -528,7 +529,8 @@ func reviewAndAct(b *core.Bot, snap *store.Snapshot, conf store.BotChat, tgt *tg
 	if !dryrun && v.IsAd && v.Scope == "account" {
 		DropProfileOK(b, tgt.From.ID, "复查判为账号广告号")
 	}
-	logID := logAd(b, tgt, v, logAction(act, dryrun), logNote(act, note, dryrun))
+	logID := logAd(b, tgt, v, logAction(act, dryrun), logNote(act, note, dryrun),
+		actionMuteMinutes(b, snap, act))
 	if act.Name != "none" && !dryrun {
 		BumpAdHits(b, chatID, tgt.From.ID, 1)
 		if act.Mute || act.Ban {

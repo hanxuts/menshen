@@ -53,7 +53,7 @@ export function LogDetailView({ id }: { id: number }) {
             { label: '置信度', value: row.confidence },
             { label: '判定方', value: deciderLabel(row.decider) },
             { label: '类型', value: kindLabel(row.kind) },
-            { label: '处置', value: actionLabel(row.action) },
+            { label: '处置', value: row.action_label || actionLabel(row.action, row.mute_minutes) },
             { label: '开销', value: row.cost_text || '—' },
             { label: '用户', value: `uid ${row.user_id}` },
             {

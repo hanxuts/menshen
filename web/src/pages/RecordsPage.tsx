@@ -259,7 +259,7 @@ function LogListRow({
             #{log.id} · {fmtTS(log.created_at, tz)}
           </span>
           <Badge tone={verdict.tone}>{verdict.label}</Badge>
-          <Badge>{actionLabel(log.action)}</Badge>
+          <Badge>{log.action_label || actionLabel(log.action, log.mute_minutes)}</Badge>
         </span>
       }
       secondary={

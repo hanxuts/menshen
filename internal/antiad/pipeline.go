@@ -249,7 +249,8 @@ func HandleGroupMessage(b *core.Bot, m *tg.Message) {
 			// 对方已被封禁出群时禁言那一步被跳过：流水仍记封禁，不降级成禁言。
 			act = withPunish(act, muteSkippedBanned(note))
 			// action 名在演练期由 logAction 加 dryrun: 前缀，与其余处置一致。
-			logAd(b, m, v, logAction(act, conf.Dryrun), note)
+			logAd(b, m, v, logAction(act, conf.Dryrun), note,
+				actionMuteMinutes(b, snap, act))
 			slog.Info("反广告：命中必封规则，按最高档处置", "chat", m.Chat.ID,
 				"uid", m.From.ID, "rule", r.ID, "name", r.Name,
 				"dryrun", conf.Dryrun)

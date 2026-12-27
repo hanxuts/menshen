@@ -148,7 +148,7 @@ export function LogDetailPage({ id }: { id: number }) {
         .filter(Boolean)
         .join(' · '),
     },
-    { label: '处置', value: actionLabel(l.action) },
+    { label: '处置', value: l.action_label || actionLabel(l.action, l.mute_minutes) },
     { label: '开销', value: <Mono>{l.cost_text}</Mono> },
     ...(l.reason ? [{ label: '理由', value: l.reason }] : []),
   ]

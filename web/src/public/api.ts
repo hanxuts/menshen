@@ -181,6 +181,7 @@ export interface LogRecordView {
     kind: string
     action: string
     action_label: string
+    mute_minutes?: number
     reason: string
     created: string
   }
@@ -192,6 +193,7 @@ export interface LogRecordView {
     confidence: number
     action: string
     action_label: string
+    mute_minutes?: number
     at: number
     time: string
   }[]
@@ -261,6 +263,7 @@ export interface AppealDossierView {
     confidence: number
     action: string
     action_label: string
+    mute_minutes?: number
     reason: string
     at: number
     time: string

@@ -90,7 +90,10 @@ export function OverviewPage() {
             <ListRow
               key={log.id}
               primary={`#${log.id} ${verdictLabel(log.verdict)}`}
-              secondary={[actionLabel(log.action), kindLabel(log.kind)].join(' · ')}
+              secondary={[
+                log.action_label || actionLabel(log.action, log.mute_minutes),
+                kindLabel(log.kind),
+              ].join(' · ')}
               value={fmtTS(log.created_at, tz)}
               chevron
               onClick={() => nav.push({ k: 'log', id: log.id })}

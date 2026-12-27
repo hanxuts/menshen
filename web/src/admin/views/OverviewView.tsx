@@ -93,7 +93,12 @@ function RecentHits({
           render: (row) => <StatusBadge info={verdictInfo(row.verdict)} />,
         },
         { key: 'kind', header: '类型', width: 100, render: (row) => kindLabel(row.kind) },
-        { key: 'action', header: '处置', width: 120, render: (row) => actionLabel(row.action) },
+        {
+          key: 'action',
+          header: '处置',
+          width: 120,
+          render: (row) => row.action_label || actionLabel(row.action, row.mute_minutes),
+        },
         { key: 'user', header: '用户', width: 120, render: (row) => `uid ${row.user_id}` },
         {
           key: 'verdictText',
