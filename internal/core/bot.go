@@ -174,7 +174,11 @@ type Bot struct {
 	// 启动时若管理员尚未与 bot 建立会话，setMyCommands 会失败，
 	// 需要在其首次交互时补注册。
 	adminCmdsDone sync.Map // int64 -> bool
-	offset        int64
+	// miniAppDone 同理记录哪些管理员的 Mini App 菜单按钮已注册成功。
+	// setChatMenuButton 的失败不会影响其他功能，但在管理员首次发消息
+	// 建立会话后必须补上，否则菜单入口会永久缺失。
+	miniAppDone sync.Map // int64 -> bool
+	offset      int64
 
 	// selfID 缓存 bot 自身的 user_id（getMe 结果），供权限自检使用。
 	// 进程生命周期内不会变，查一次就够。
@@ -696,10 +700,24 @@ func (b *Bot) RegisterCommands() {
 		slog.Warn("注册群命令菜单失败", "tg_error", desc)
 	}
 
-	for _, id := range b.Cfg.AdminIDs {
+	for _, id := range b.staffIDs() {
 		b.registerAdminCommands(id)
 	}
 	b.registerMiniAppButton()
+}
+
+// staffIDs 返回主管理员与次级管理员（去重），两者都应有管理员命令菜单
+// 和 Mini App 菜单按钮。
+func (b *Bot) staffIDs() []int64 {
+	ids := append([]int64{}, b.Cfg.AdminIDs...)
+	if b.Cache != nil {
+		for id := range b.Cache.Snap().Admins {
+			if !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
 }
 
 // RegisterMiniAppButtonFor 给某个管理员补挂 Mini App 菜单按钮。
@@ -708,6 +726,9 @@ func (b *Bot) RegisterCommands() {
 // 否则他要等到下次重启才收到按钮——点菜单也打不开配置台。
 func (b *Bot) RegisterMiniAppButtonFor(uid int64) {
 	if b.Cfg.PublicURL == "" {
+		return
+	}
+	if _, done := b.miniAppDone.Load(uid); done {
 		return
 	}
 	url := strings.TrimRight(b.Cfg.PublicURL, "/") + "/miniapp?bot=" +
@@ -722,7 +743,9 @@ func (b *Bot) RegisterMiniAppButtonFor(uid int64) {
 		// 管理员还没和 bot 建立会话时必然失败，会在下次交互时随
 		// EnsureAdminCommands 一起补；不打扰日志以外的地方。
 		slog.Warn("注册 Mini App 菜单按钮失败", "admin", uid, "tg_error", desc)
+		return
 	}
+	b.miniAppDone.Store(uid, true)
 }
 
 // registerMiniAppButton 给所有管理员挂上 Mini App 的菜单按钮。
@@ -733,11 +756,7 @@ func (b *Bot) registerMiniAppButton() {
 	if b.Cfg.PublicURL == "" {
 		return
 	}
-	ids := append([]int64{}, b.Cfg.AdminIDs...)
-	for id := range b.Cache.Snap().Admins {
-		ids = append(ids, id)
-	}
-	for _, id := range ids {
+	for _, id := range b.staffIDs() {
 		b.RegisterMiniAppButtonFor(id)
 	}
 }
@@ -777,13 +796,13 @@ func (b *Bot) registerAdminCommands(id int64) {
 
 // EnsureAdminCommands 在管理员交互时补注册，只成功一次。
 func (b *Bot) EnsureAdminCommands(id int64) {
-	if !b.Cfg.IsAdmin(id) {
+	if !b.IsStaff(id) {
 		return
 	}
-	if _, done := b.adminCmdsDone.Load(id); done {
-		return
+	if _, done := b.adminCmdsDone.Load(id); !done {
+		b.registerAdminCommands(id)
 	}
-	b.registerAdminCommands(id)
+	b.RegisterMiniAppButtonFor(id)
 }
 
 // ---- 两种接入模式 ----
