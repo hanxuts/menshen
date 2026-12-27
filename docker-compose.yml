@@ -8,25 +8,19 @@
 # listen_addr 与本地模型默认路径（见 Dockerfile），这些无需再配置。
 services:
   menshen:
-    build:
-      context: .
-      args:
-        # 1 = 构建时下载并校验 OCR/NSFW 模型，烤进 /opt/menshen/models。
-        # 默认 0；模型文件仍在数据卷 /app/data/models，首次下载需要出网。
-        # 预加载只准备文件，不自动启用模型。
-        PRELOAD_LOCAL_MODELS: "${PRELOAD_LOCAL_MODELS:-0}"
+    # 直接拉取 fork 仓库 CI 发布的镜像（.github/workflows/docker.yml 推 main
+    # 与 v* tag 时发布 latest / 版本号标签）。不再在本地构建。
+    image: ghcr.io/hanxuts/menshen:latest
     restart: unless-stopped
 
-    environment:
-      # ---- A 方案要填的（B 方案从 config.yaml 读，这里全可删）----
-      # 主管理员 TG user_id，多个用逗号分隔。
-      MENSHEN_ADMIN_IDS: "123456789"
-      # 管理面板所在的 bot。长轮询模式必填。
-      MENSHEN_BOT_TOKEN: "123456789:AA..."
+    environment: {}
+      # admin_ids / bot_token / public_url 统一从 ./config.yaml 读取。
+      # 若要改用环境变量，在此填 MENSHEN_ADMIN_IDS / MENSHEN_BOT_TOKEN /
+      # MENSHEN_PUBLIC_URL（环境变量优先于 config.yaml）。
 
       # ---- 可选 ----
       # 填了它就是 webhook 模式（多 bot 必须），否则长轮询。
-      # MENSHEN_PUBLIC_URL: "https://ad.example.com"
+      # MENSHEN_PUBLIC_URL: "https://ad.020902.xyz"
       # Bot API 基址。默认走反代，直连 api.telegram.org 通常无法建立连接。
       # MENSHEN_TG_API_BASE: "https://api.telegram.org"
       #
@@ -57,4 +51,5 @@ services:
     # 只绑宿主机回环：该端口上的请求等同于以 bot 身份收发消息，
     # 前面必须有反代做 TLS 终止。
     ports:
-      - "127.0.0.1:8081:8081"
+      # 宿主机 8081 已被 qbittorrent 占用，改用 18082（仅回环，由反代对外）。
+      - "127.0.0.1:18082:8081"

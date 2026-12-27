@@ -326,6 +326,8 @@ func assign(c *Config, key, val string) error {
 		c.TurnstileSecret = strings.TrimSpace(val)
 	case "turnstile_verify_url":
 		c.TurnstileVerifyURL = strings.TrimSpace(val)
+	case "client_ip_header":
+		c.ClientIPHeader = strings.TrimSpace(val)
 	case "tg_api_id":
 		// 客户端应用标识（见 Config.TGAPIID）。不配走内置默认值；
 		// 显式配 0 或空串 = 关闭入群时间回查。非法值不挡住启动，
