@@ -920,7 +920,6 @@ export function ListsPage({ section }: { section?: string }) {
         <Input
           id="content-pattern"
           value={contentPattern}
-          placeholder={contentKind === 'regex' ? '亲爱的.*今天的老婆是' : '@cvEvthBot'}
           onChange={(event) => setContentPattern(event.target.value)}
         />
         <FieldLabel htmlFor="content-chat">chat_id（0 = 该 bot 所有群）</FieldLabel>

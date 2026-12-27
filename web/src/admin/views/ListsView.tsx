@@ -313,7 +313,6 @@ function ContentWhitelistSection() {
             <Input
               id="content-pattern"
               value={pattern}
-              placeholder={kind === 'regex' ? '亲爱的.*今天的老婆是' : '@cvEvthBot'}
               onChange={(e) => setPattern(e.target.value)}
             />
           </div>
