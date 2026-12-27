@@ -1,8 +1,6 @@
 package panel
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -118,10 +116,11 @@ func TestMiniLogactUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, _ := res.LastInsertId()
-	hashSum := sha256.Sum256([]byte("一条正常内联消息"))
+	// 故意写一个与正文重算结果不同的哈希：识图/编辑后的记录真实存在这种情况，
+	// 撤销必须按 log_id 兜底删除。
 	if _, err := sh.Store.Write.Exec(`INSERT INTO ad_hashes
 		(bot_id,hash,log_id,kind,confidence,hits,created_at,last_hit_at)
-		VALUES (?,?,?,?,?,0,?,?)`, testutil.TestBotID, hex.EncodeToString(hashSum[:16]), id, "porn_bait", 0.95, env.now, env.now); err != nil {
+		VALUES (?,?,?,?,?,0,?,?)`, testutil.TestBotID, "different-from-text", id, "porn_bait", 0.95, env.now, env.now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sh.Store.Write.Exec(`INSERT INTO group_members
@@ -164,6 +163,21 @@ func TestMiniLogactUndo(t *testing.T) {
 	if last := fake.LastCall("restrictChatMember"); last == nil ||
 		last["user_id"].(float64) != 999 {
 		t.Errorf("应解除该用户禁言，得到 %v", last)
+	}
+
+	// 已标记为误判的旧记录若还残留哈希，再次标记也必须清掉（幂等修复）。
+	if _, err := sh.Store.Write.Exec(`INSERT INTO ad_hashes
+		(bot_id,hash,log_id,kind,confidence,hits,created_at,last_hit_at)
+		VALUES (?,?,?,?,?,0,?,?)`, testutil.TestBotID, "stale-hash", id, "porn_bait", 0.95, env.now, env.now); err != nil {
+		t.Fatal(err)
+	}
+	if w := miniDo(t, env.h, testutil.TestToken, init, testutil.TestBotID, "logact",
+		map[string]any{"id": id, "action": "undo"}); w.Code != http.StatusOK {
+		t.Errorf("已标记过的记录再次 undo 应 200，得到 %d：%s", w.Code, w.Body.String())
+	}
+	sh.Store.Read.QueryRow(`SELECT COUNT(*) FROM ad_hashes WHERE log_id=?`, id).Scan(&hashes)
+	if hashes != 0 {
+		t.Errorf("再次标记应清掉残留哈希，剩 %d 条", hashes)
 	}
 
 	// 正常记录不该被标成非广告。
