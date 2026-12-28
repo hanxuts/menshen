@@ -8,16 +8,16 @@ import (
 	"menshen/internal/testutil"
 )
 
-// TestMuteDurationRecordedAndRendered：复判给的限时禁言必须原样落库，页面
-// 与群内提示都显示实际时长，不能按当前 bot 设置渲染成永久或别的时长。
+// TestMuteDurationRecordedAndRendered：正式禁言时长服从 bot 设置并原样
+// 落库、执行与展示。设置 1 小时时，即使复判给 forever，也不能变成永久。
 func TestMuteDurationRecordedAndRendered(t *testing.T) {
 	b, fake := testutil.NewTestBot(t, 1)
 	testutil.EnableAntiad(t, b, -100)
-	if err := b.PutBotSetting(b.BotID(), "antiad_mute_minutes", "0"); err != nil {
+	if err := b.PutBotSetting(b.BotID(), "antiad_mute_minutes", "60"); err != nil {
 		t.Fatal(err)
 	}
 	fakeAIWith(t, b, soReply("ad", 0.88, "scam", "message"),
-		llmReplyDec(true, "scam", "message", true, muteShort))
+		llmReplyDec(true, "scam", "message", true, muteForever))
 
 	msg := testutil.GroupMsg(-100, 42, 7, "日入过万 私聊")
 	HandleGroupMessage(b, msg)
@@ -29,19 +29,20 @@ func TestMuteDurationRecordedAndRendered(t *testing.T) {
 		ORDER BY id DESC LIMIT 1`).Scan(&id, &action, &muteMinutes); err != nil {
 		t.Fatal(err)
 	}
-	if action != "deleted_muted" || muteMinutes != 5 {
-		t.Fatalf("应记录实际禁言 5 分钟，得到 action=%q mute_minutes=%d", action, muteMinutes)
+	if action != "deleted_muted" || muteMinutes != 60 {
+		t.Fatalf("应记录实际禁言 60 分钟，得到 action=%q mute_minutes=%d", action, muteMinutes)
 	}
 	row, ok := LoadAdLog(b.Store, id)
 	if !ok {
 		t.Fatal("LoadAdLog 失败")
 	}
 	text, _ := RenderAdRecord(b, row)
-	if !strings.Contains(text, "删除消息 + 禁言 5 分钟") {
+	if !strings.Contains(text, "删除消息 + 禁言 1 小时") {
 		t.Errorf("记录卡片应显示实际禁言时长:\n%s", text)
 	}
-	if strings.Contains(text, "永久禁言") {
-		t.Errorf("记录卡片不应出现永久禁言:\n%s", text)
+	if strings.Contains(text, "处置: 删除消息 + 永久禁言") ||
+		strings.Contains(text, "处置: 永久禁言") {
+		t.Errorf("记录卡片的处置行不应写永久禁言:\n%s", text)
 	}
 
 	// 复判意见是永久禁言，但最终动作受老成员豁免变成只删：群内提示必须
@@ -54,37 +55,42 @@ func TestMuteDurationRecordedAndRendered(t *testing.T) {
 		t.Errorf("群内提示应按实际动作渲染:\n%s", brief)
 	}
 
-	// 复判给的 5 分钟在群内提示中也必须是 5 分钟。
-	act2 := adAction{Delete: true, Mute: true, MuteFor: tempMute, Alert: true,
-		Name: "deleted_muted"}
-	brief2, _ := renderAdAlertBrief(b, msg, adVerdict{IsAd: true, Planned: true,
-		Delete: true, Mute: muteShort, Kind: "scam", Decider: "llm"},
-		act2, "", id, false)
-	if !strings.Contains(brief2, "删除消息 + 禁言 5 分钟") {
-		t.Errorf("群内提示应显示实际 5 分钟:\n%s", brief2)
+	// 复判给永久意见但 bot 设置 60 分钟：群内提示必须显示实际 1 小时。
+	act2 := adAction{Delete: true, Mute: true, Alert: true, Name: "deleted_muted"}
+	brief2, _ := renderAdAlertBrief(b, msg, v, act2, "", id, false)
+	if !strings.Contains(brief2, "删除消息 + 禁言 1 小时") || strings.Contains(brief2, "永久禁言") {
+		t.Errorf("群内提示应显示实际 60 分钟:\n%s", brief2)
 	}
 
-	// 实际请求也应是限时 5 分钟（带 until_date），而不是按 bot 设置永久。
+	// 临时禁言的 5 分钟仍原样渲染，不套用正式禁言时长。
+	act3 := adAction{Delete: true, Mute: true, Temp: true, Alert: true, Name: "deleted_muted"}
+	brief3, _ := renderAdAlertBrief(b, msg, v, act3, "", id, false)
+	if !strings.Contains(brief3, "删除消息 + 禁言 5 分钟") {
+		t.Errorf("群内提示应显示实际临时禁言 5 分钟:\n%s", brief3)
+	}
+
+	// 实际请求应是限时 1 小时（带未来 until_date），而不是永久。
 	mutes := fake.Calls("restrictChatMember")
 	if len(mutes) == 0 {
 		t.Fatal("应当禁言")
 	}
 	until, _ := mutes[len(mutes)-1]["until_date"].(float64)
-	if until <= float64(time.Now().Unix()) {
-		t.Errorf("限时禁言应带未来 until_date，得到 %v", mutes[len(mutes)-1])
+	delta := int64(until) - time.Now().Unix()
+	if delta < 55*60 || delta > 65*60 {
+		t.Errorf("限时禁言应在 1 小时左右，得到 %d 秒（%v）", delta, mutes[len(mutes)-1])
 	}
 }
 
-// TestPermanentPlannedMuteHonorsVerdict：复判明确给永久禁言时，即使群设置
-// 是 5 分钟，实际禁言与页面文案都应是永久；记录里必须留下 mute_minutes=0。
-func TestPermanentPlannedMuteHonorsVerdict(t *testing.T) {
+// TestPlannedMuteSettingZeroIsPermanent：禁言时长设为 0 时才是永久禁言，
+// 即使复判只给了 5 分钟意见也按设置执行。
+func TestPlannedMuteSettingZeroIsPermanent(t *testing.T) {
 	b, fake := testutil.NewTestBot(t, 1)
 	testutil.EnableAntiad(t, b, -100)
-	if err := b.PutBotSetting(b.BotID(), "antiad_mute_minutes", "5"); err != nil {
+	if err := b.PutBotSetting(b.BotID(), "antiad_mute_minutes", "0"); err != nil {
 		t.Fatal(err)
 	}
 	fakeAIWith(t, b, soReply("ad", 0.88, "scam", "message"),
-		llmReplyDec(true, "scam", "message", true, muteForever))
+		llmReplyDec(true, "scam", "message", true, muteShort))
 
 	HandleGroupMessage(b, testutil.GroupMsg(-100, 43, 8, "永久禁言广告"))
 	waitIdle(t, b)

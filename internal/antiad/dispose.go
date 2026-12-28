@@ -28,13 +28,9 @@ type adAction struct {
 	// 不单列动作名：流水里仍记 deleted_muted，另在理由里注明（见 logNote）。
 	Purge bool
 	// Temp 是复判前的临时禁言，时长 tempMute（见 judgeAndAct）。
-	Temp bool
-	// MuteFor 是本动作的禁言时长：>0 为限时（如复判给的 5 分钟），
-	// mutePermanent 为永久；0 表示未指定，按本群 antiad_mute_minutes（人工
-	// 与旧路径沿用）。Temp 为真时用 tempMute，忽略本字段。
-	MuteFor time.Duration
-	Alert   bool
-	Name    string // none / alerted / deleted / muted / deleted_muted / deleted_banned
+	Temp  bool
+	Alert bool
+	Name  string // none / alerted / deleted / muted / deleted_muted / deleted_banned
 }
 
 // tempMute 是复判前临时禁言的时长。必须长过复判的最坏耗时（aiTotalBudget），
@@ -42,9 +38,15 @@ type adAction struct {
 // 给到 5 分钟：复判最坏 45 秒，但上游抖动时会重试，余量要留足。
 const tempMute = 5 * time.Minute
 
-// mutePermanent 是广告 Action.MuteFor 的永久禁言取值，区别于 0（未指定、
-// 按本群 antiad_mute_minutes）。ApplyAction 把它换算成"不带 until_date"。
-const mutePermanent time.Duration = -1
+// configuredMuteDuration 返回 bot 的 antiad_mute_minutes 对应的正式禁言时长。
+// 0 表示永久禁言（restrictChatMember 不带 until_date）；正数按分钟换算。
+func configuredMuteDuration(snap *store.Snapshot, botID int64) time.Duration {
+	minutes := snap.BotSettingInt(botID, "antiad_mute_minutes", 1440)
+	if minutes <= 0 {
+		return 0
+	}
+	return time.Duration(minutes) * time.Minute
+}
 
 // ---- 复判期的临时禁言 ----
 //
@@ -255,15 +257,9 @@ func ApplyAction(b *core.Bot, m *tg.Message, act adAction, dryrun bool) string {
 		}
 	}
 	if act.Mute {
-		d := act.MuteFor
-		switch {
-		case act.Temp:
+		d := configuredMuteDuration(b.Cache.Snap(), b.BotID())
+		if act.Temp {
 			d = tempMute
-		case d == mutePermanent:
-			d = 0 // 不带 until_date 即永久
-		case d == 0:
-			minutes := b.Cache.Snap().BotSettingInt(b.BotID(), "antiad_mute_minutes", 1440)
-			d = time.Duration(minutes) * time.Minute
 		}
 		if s := muteOrExplain(b, m.Chat.ID, m.From.ID, d); s != "" {
 			notes = append(notes, s)
@@ -518,8 +514,8 @@ const gbanSevereLine = 2.0
 //
 // 联合封禁会把人从所有接入群一起移出，比单群禁言重得多，所以除了广告且
 // 要罚之外还要一条独立的证据线：
-//   - 复判（Planned）给了处置意见时，"永久禁言"本身就是这条线（模型明确
-//     认定为惯犯/高危害）；
+//   - 复判（Planned）给了处置意见时，模型意见为"永久禁言"本身就是这条线
+//     （模型明确认定为惯犯/高危害；实际禁言时长仍按各群设置执行）；
 //   - 初判/本地结论按置信度硬线（antiad_act_hard）。
 //
 // 危害度达到 gbanSevereLine 也单独够格。
@@ -559,20 +555,10 @@ func actionMuteMinutes(b *core.Bot, snap *store.Snapshot, act adAction) int64 {
 		return MuteUnknown
 	}
 	if act.Mute {
-		switch {
-		case act.Temp:
+		if act.Temp {
 			return int64(tempMute / time.Minute)
-		case act.MuteFor == mutePermanent:
-			return 0
-		case act.MuteFor > 0:
-			return int64(act.MuteFor / time.Minute)
-		default:
-			minutes := snap.BotSettingInt(b.BotID(), "antiad_mute_minutes", 1440)
-			if minutes <= 0 {
-				return 0
-			}
-			return minutes
 		}
+		return int64(configuredMuteDuration(snap, b.BotID()) / time.Minute)
 	}
 	if act.Short {
 		return int64(tempMute / time.Minute)
