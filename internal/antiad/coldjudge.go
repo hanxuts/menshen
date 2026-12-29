@@ -179,9 +179,10 @@ const coldInstructions = "join_check=true: this is an account that just joined a
 	"traffic-driving account. The whole message block is empty, which is normal and must not be read " +
 	"as any signal. known_ad_patterns is only a sample of this group's past ads, not this person's " +
 	"profile, so never treat its text as something this person wrote.\n" +
-	"There is only one criterion: whether username, first_name, last_name or bio carries promo copy, " +
+	"There is only one criterion: whether username, first_name, last_name, bio, personal_channel " +
+	"(title/about/pinned) or avatar OCR carries promo copy, " +
 	"earnings promises, traffic-driving lines or prices. If it does, it is an ad account. " +
-	bioLinksClause + serviceListClause + profileOKClause + patternClause +
+	bioLinksClause + profileMediaClause + serviceListClause + profileOKClause + patternClause +
 	matchedRulesProfileClause +
 	"Chinese ads often evade detection by obfuscation: near-homophone or lookalike substitutions " +
 	"(看煮页=看主页, 赚米=赚钱, 薇信=微信), letters and digits swapped (曰入5ooo+=日入5000+), pinyin " +
@@ -201,9 +202,9 @@ const coldLLMPrompt = "You are the join-screen reviewer for Telegram groups. The
 	"JSON describing an account that **just joined a group and has not sent any message yet**.\n" +
 	"Key points:\n" +
 	"1. The whole message block is empty; that is normal and must not be read as any signal.\n" +
-	"2. The only criterion is sender's account profile: whether username, first_name, last_name or bio " +
-	"carries promo copy, earnings promises, traffic-driving lines or prices.\n" +
-	"2.2 " + bioLinksClause + serviceListClause + "\n" +
+	"2. The only criterion is sender's account profile: whether username, first_name, last_name, bio, " +
+	"personal_channel or avatar OCR carries promo copy, earnings promises, traffic-driving lines or prices.\n" +
+	"2.2 " + bioLinksClause + profileMediaClause + serviceListClause + "\n" +
 	"2.3 " + profileOKClause + "\n" +
 	"2.4 " + patternClause + "\n" +
 	"2.5 " + matchedRulesProfileClause + "\n" +
@@ -233,8 +234,8 @@ const coldLLMPrompt = "You are the join-screen reviewer for Telegram groups. The
 	"earnings promises gets 0.\n" +
 	// evidence 是一致性门（evidence_gate.go）的核对对象，与消息判定同一口径。
 	"11. When is_ad is true you must give evidence: an array of strings, each a keyword or phrase " +
-	"**quoted verbatim** from sender's nickname, username, bio or bio_links that made you judge " +
-	"advertising, at most 5 items and at most 40 characters each; do not rewrite, summarize or " +
+	"**quoted verbatim** from sender's nickname, username, bio, bio_links, personal_channel or " +
+	"avatar OCR that made you judge advertising, at most 5 items and at most 40 characters each; do not rewrite, summarize or " +
 	"de-obfuscate — if the source writes 「看煮页」 quote 「看煮页」. known_ad_patterns is a sample " +
 	"library, not a judgement target, and its text must not be quoted into evidence. When is_ad is " +
 	"false give an empty array.\n" +
@@ -264,11 +265,12 @@ func coldJudge(b *core.Bot, conf store.BotChat, u *tg.TGUser) {
 	// 进群是低频事件，简介必须取最新的：1 小时缓存会让改过资料的人
 	// 沿用旧简介的结论。
 	ForgetUserInfo(b, u.ID)
-	bio := userBio(b, u.ID)
+	info := userInfo(b, u.ID)
 
 	gm, _ := loadMember(b.Store, conf.ChatID, u.ID)
 	p := buildProfile(b, &tg.Message{From: u}, gm, time.Now().Unix())
-	p.Bio = bio
+	applyUserInfo(&p, info)
+	bio := p.Bio
 
 	// 资料必封规则门（零 AI）：规则语料就是入群资料文本。放在本地预筛
 	// 之前——预筛省的是 AI，规则比 AI 还便宜，不该被预筛吞掉；enforce
@@ -287,6 +289,13 @@ func coldJudge(b *core.Bot, conf store.BotChat, u *tg.TGUser) {
 
 	if snap.BotSettingInt(b.BotID(), "antiad_cold_prefilter", 0) == 1 {
 		ok, hits := coldSuspicious(u, bio)
+		if !ok && p.PersonalChannel != nil {
+			// 原生个人频道的标题/用户名已经在 getChat 里拿到，零额外
+			// 请求；简介、置顶和头像 OCR 仍留在预筛之后按需取。
+			ok, hits = coldSuspicious(&tg.TGUser{
+				Username: p.PersonalChannel.Handle, FirstName: p.PersonalChannel.Title,
+			}, "")
+		}
 		if !ok {
 			return
 		}
@@ -297,8 +306,9 @@ func coldJudge(b *core.Bot, conf store.BotChat, u *tg.TGUser) {
 	// 年龄轴要用的入群时间缺了时按需补一次（新入群时 chat_member 已记，
 	// 未知的都是 bot 拿到管理员权限之前就在群的人）。
 	ensureJoinAge(b, conf.ChatID, &p)
-	// 链接解析放在预筛之后：每个链接一次 getChat，不该花在资料干净的人身上。
-	p.BioLinks = resolveProfileLinks(b, p)
+	// 链接、个人频道与头像 OCR 放在预筛之后：每个链接/头像一次 TG 或本地
+	// 推理，不该花在资料干净的人身上。
+	enrichProfileFields(b, &p)
 
 	// 硬规则：资料里出现国家领导人姓名（昵称/用户名/简介，全都已经在手上，
 	// 零额外开销）就直接封禁出群，不送检 —— 模型对这类角色扮演判的是正常。
@@ -347,7 +357,7 @@ func coldJudge(b *core.Bot, conf store.BotChat, u *tg.TGUser) {
 			note = "进群冷判定（低于采信线，未处置）"
 		}
 		logAd(b, &tg.Message{Chat: &tg.Chat{ID: conf.ChatID, Title: conf.Title},
-			From: u, Text: joinProfileText(u, bio, v)}, v, "join_checked", note)
+			From: u, Text: profileLogText(u, p, v)}, v, "join_checked", note)
 		// 复判确认资料没问题、而且给了放行时长：记下来，让后续的消息判定
 		// 与下次进群不再被同一份资料拖住。
 		if !v.IsAd && v.ProfileOKHours > 0 && !conf.Dryrun {
@@ -361,12 +371,12 @@ func coldJudge(b *core.Bot, conf store.BotChat, u *tg.TGUser) {
 	// 空着的话配置台与查看页就只剩一句结论。
 	if conf.Dryrun {
 		logAd(b, &tg.Message{Chat: &tg.Chat{ID: conf.ChatID, Title: conf.Title}, From: u,
-			Text: joinProfileText(u, bio, v)},
+			Text: profileLogText(u, p, v)},
 			v, "dryrun:join_muted", "进群冷判定（演练）", 0)
 		return
 	}
 
-	applyJoinMute(b, conf, u, v, bio)
+	applyJoinMuteProfile(b, conf, u, v, p)
 }
 
 // judgeAccountCheck 是账号资料类判定的两级编排：systemone 主判，
@@ -435,13 +445,21 @@ type joinMuteSpec struct {
 }
 
 func applyJoinMute(b *core.Bot, conf store.BotChat, u *tg.TGUser, v adVerdict, bio string) {
+	applyJoinMuteProfile(b, conf, u, v, senderProfile{
+		Username: u.Username, FirstName: u.FirstName, LastName: u.LastName, Bio: bio,
+	})
+}
+
+// applyJoinMuteProfile 与 applyJoinMute 同一条进群限制路径，但保留已补全的
+// 画像，让流水正文包含个人频道与头像 OCR 证据，而不是只剩一句简介。
+func applyJoinMuteProfile(b *core.Bot, conf store.BotChat, u *tg.TGUser,
+	v adVerdict, p senderProfile) {
 	applyJoinMuteNotify(b, conf, u, v, joinMuteSpec{
 		Kind: kindProfile, Action: actionJoinMuted, Note: "进群冷判定",
-		Body:     joinProfileText(u, bio, v),
+		Body:     profileLogText(u, p, v),
 		Reason:   "账号资料中含有推广或引流内容",
 		Announce: conf.GroupAlert,
-		Shape: learnableShape(senderProfile{Username: u.Username,
-			FirstName: u.FirstName, LastName: u.LastName, Bio: bio}),
+		Shape:    learnableShape(p),
 	})
 }
 
@@ -539,18 +557,67 @@ func applyJoinMuteNotify(b *core.Bot, conf store.BotChat, u *tg.TGUser,
 // 冷判定的证据全在资料里（昵称、用户名、简介），不写进正文的话，
 // 查看页与记录卡片里看不出此人到底哪里违规。
 func joinProfileText(u *tg.TGUser, bio string, v adVerdict) string {
+	return profileLogText(u, senderProfile{Bio: bio}, v)
+}
+
+// profileLogText 渲染完整画像：昵称/用户名、简介、个人频道、头像 OCR。
+// 冷判定、资料复查与前置号复查的流水正文共用，证据在哪里写清楚方便复核。
+func profileLogText(u *tg.TGUser, p senderProfile, v adVerdict) string {
 	var sb strings.Builder
 	sb.WriteString("［入群资料检查］")
-	if n := displayUserName(u); n != "" {
-		sb.WriteString("\n昵称/用户名: " + n)
+	name := displayUserName(u)
+	if name == "" {
+		name = displayUserName(&tg.TGUser{Username: p.Username, FirstName: p.FirstName,
+			LastName: p.LastName})
 	}
-	if b := strings.TrimSpace(bio); b != "" {
+	if name != "" {
+		sb.WriteString("\n昵称/用户名: " + name)
+	}
+	if b := strings.TrimSpace(p.Bio); b != "" {
 		sb.WriteString("\n简介: " + core.TruncateRunes(b, 300))
 	}
+	appendAvatarLog(&sb, "头像", p.Avatar)
+	appendProfileChannelLog(&sb, p.PersonalChannel)
 	if v.Kind != "" {
 		sb.WriteString("\n类型: " + v.Kind)
 	}
 	return sb.String()
+}
+
+func appendProfileChannelLog(sb *strings.Builder, pc *profileChannel) {
+	if pc == nil {
+		return
+	}
+	line := strings.TrimSpace(pc.Title)
+	if h := strings.TrimSpace(pc.Handle); h != "" {
+		line = strings.TrimSpace("@" + h + " " + line)
+	}
+	if line != "" {
+		sb.WriteString("\n个人频道: " + core.TruncateRunes(oneLine(line), 160))
+	}
+	if about := strings.TrimSpace(pc.About); about != "" {
+		sb.WriteString("\n频道简介: " + core.TruncateRunes(oneLine(about), 200))
+	}
+	if pinned := strings.TrimSpace(pc.Pinned); pinned != "" {
+		sb.WriteString("\n频道置顶: " + core.TruncateRunes(oneLine(pinned), 200))
+	}
+	appendAvatarLog(sb, "频道头像", pc.Avatar)
+}
+
+func appendAvatarLog(sb *strings.Builder, label string, a *profileAvatar) {
+	if a == nil {
+		return
+	}
+	var parts []string
+	if text := strings.TrimSpace(a.OCR); text != "" {
+		parts = append(parts, oneLine(text))
+	}
+	if a.QR {
+		parts = append(parts, "二维码")
+	}
+	if len(parts) > 0 {
+		sb.WriteString("\n" + label + ": " + strings.Join(parts, "；"))
+	}
 }
 
 // profileRuleText 把账号资料渲染成必封规则语料的同一形态。现有规则

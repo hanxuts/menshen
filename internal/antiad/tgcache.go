@@ -199,6 +199,10 @@ type bioEntry struct {
 	firstName string
 	lastName  string
 	username  string
+	// photo 是当前用户头像；personal 是 Telegram 原生个人频道。
+	// 两者都在 getChat 一次调用里返回，不额外花 TG 往返。
+	photo    tg.ChatPhoto
+	personal tg.Chat
 }
 
 // bioCacheKey 让资料缓存按 (bot, uid) 分开。
@@ -259,9 +263,18 @@ func userInfo(b *core.Bot, uid int64) bioEntry {
 		bio: resp.Result.Bio, firstName: resp.Result.FirstName,
 		lastName: resp.Result.LastName, username: resp.Result.Username,
 	}
+	if resp.Result.Photo != nil {
+		e.photo = *resp.Result.Photo
+	}
+	if resp.Result.PersonalChat != nil {
+		e.personal = *resp.Result.PersonalChat
+	}
 	if uid < 0 {
-		// 频道身份：资料是频道名与频道简介。
+		// 频道身份：资料是频道名与频道简介。频道自身不是「个人主页」，
+		// 不把它的头像和 personal_chat 当成人物理画像。
 		e.bio = resp.Result.Description
+		e.photo = tg.ChatPhoto{}
+		e.personal = tg.Chat{}
 		if e.firstName == "" {
 			e.firstName = resp.Result.Title
 		}
@@ -277,9 +290,60 @@ func userBio(b *core.Bot, uid int64) string { return userInfo(b, uid).bio }
 // 刚补的头像，所以不做永久缓存（申诉路径会先 Delete 再查）。
 const photoTTL = 24 * time.Hour
 
-// photoEntry 是缓存里的头像张数。
+// photoEntry 是缓存里的头像张数与当前头像文件（getUserProfilePhotos）。
+// fileID/uniqueID 供 getChat 没有返回 photo 时兜底做头像 OCR。
 type photoEntry struct {
-	count int
+	count    int
+	fileID   string
+	uniqueID string
+}
+
+func loadPhotoEntry(b *core.Bot, uid int64) (photoEntry, bool) {
+	if uid <= 0 {
+		return photoEntry{}, true
+	}
+	cache := &cachesOf(b.Shared).photo
+	if e, ok := cache.Get(uid); ok {
+		return e, true
+	}
+	raw, err := b.TG.Call("getUserProfilePhotos", map[string]any{
+		"user_id": uid, "limit": 1,
+	})
+	if err != nil {
+		slog.Warn("反广告：查询头像失败", "uid", uid, "err", err)
+		return photoEntry{}, false
+	}
+	var resp struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			TotalCount int `json:"total_count"`
+			Photos     [][]struct {
+				FileID       string `json:"file_id"`
+				FileUniqueID string `json:"file_unique_id"`
+				Width        int    `json:"width"`
+				Height       int    `json:"height"`
+			} `json:"photos"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &resp) != nil || !resp.OK {
+		slog.Warn("反广告：查询头像返回异常", "uid", uid, "resp", string(raw))
+		return photoEntry{}, false
+	}
+	e := photoEntry{count: resp.Result.TotalCount}
+	if len(resp.Result.Photos) > 0 {
+		bestArea := 0
+		for _, photo := range resp.Result.Photos[0] {
+			if photo.FileID == "" {
+				continue
+			}
+			if area := photo.Width * photo.Height; area >= bestArea {
+				e.fileID, e.uniqueID = photo.FileID, photo.FileUniqueID
+				bestArea = area
+			}
+		}
+	}
+	cache.Set(uid, e, photoTTL)
+	return e, true
 }
 
 // userPhotoCount 取此人的头像张数（getUserProfilePhotos）。
@@ -288,30 +352,16 @@ type photoEntry struct {
 // 失败当无头像，会在 TG 抖动时把正常用户误判为前置号。失败不
 // 缓存，下次候选再查。
 func userPhotoCount(b *core.Bot, uid int64) (int, bool) {
-	if uid <= 0 {
-		return 0, true
+	e, ok := loadPhotoEntry(b, uid)
+	return e.count, ok
+}
+
+// userProfileAvatarSource 是头像 OCR 的兜底来源：getChat.photo 缺失时
+// 再问一次 getUserProfilePhotos，仍失败就返回空（不缓存失败）。
+func userProfileAvatarSource(b *core.Bot, uid int64) (fileID, uniqueID string) {
+	e, ok := loadPhotoEntry(b, uid)
+	if !ok {
+		return "", ""
 	}
-	cache := &cachesOf(b.Shared).photo
-	if e, ok := cache.Get(uid); ok {
-		return e.count, true
-	}
-	raw, err := b.TG.Call("getUserProfilePhotos", map[string]any{
-		"user_id": uid, "limit": 1,
-	})
-	if err != nil {
-		slog.Warn("反广告：查询头像失败", "uid", uid, "err", err)
-		return 0, false
-	}
-	var resp struct {
-		OK     bool `json:"ok"`
-		Result struct {
-			TotalCount int `json:"total_count"`
-		} `json:"result"`
-	}
-	if json.Unmarshal(raw, &resp) != nil || !resp.OK {
-		slog.Warn("反广告：查询头像返回异常", "uid", uid, "resp", string(raw))
-		return 0, false
-	}
-	cache.Set(uid, photoEntry{count: resp.Result.TotalCount}, photoTTL)
-	return resp.Result.TotalCount, true
+	return e.fileID, e.uniqueID
 }

@@ -667,7 +667,7 @@ func reviewProfileOnly(b *core.Bot, snap *store.Snapshot, conf store.BotChat,
 	// 像没生效。
 	applyJoinMuteNotify(b, conf, u, v, joinMuteSpec{
 		Kind: kindProfile, Action: actionJoinMuted, Note: "资料复查",
-		Body:     joinProfileText(u, prof.Bio, v),
+		Body:     profileLogText(u, prof, v),
 		Reason:   "账号资料中含有推广或引流内容",
 		Announce: true,
 		Shape:    profileShape(prof),

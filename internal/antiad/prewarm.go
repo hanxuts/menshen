@@ -118,7 +118,7 @@ const prewarmInstructions = "prewarm_check=true: this is a new account that just
 	"judged normal. Better to let someone through than to hit a normal person who just walked in. " +
 	"photo_known=false means the avatar count was not retrieved, so it must not be treated as no " +
 	"avatar.\n" +
-	bioLinksClause + serviceListClause + profileOKClause + patternClause +
+	bioLinksClause + profileMediaClause + serviceListClause + profileOKClause + patternClause +
 	"known_ad_patterns is only a sample of this group's past ads, not this person's profile, so never " +
 	"treat its text as something this person wrote.\n" +
 	"ad_scope is always account; ad_kind takes promo or whichever category fits better; confidence " +
@@ -144,7 +144,7 @@ const prewarmLLMPrompt = "You are the account reviewer for Telegram groups. The 
 	"corresponding rules. With an avatar, a username that looks like a real name, a natural nickname, " +
 	"or substantive body text, judge normal; photo_known=false must not be treated as no avatar. " +
 	"Better to let someone through than to hit a person who just walked in.\n" +
-	"4. " + bioLinksClause + serviceListClause + "\n" +
+	"4. " + bioLinksClause + profileMediaClause + serviceListClause + "\n" +
 	"4.1 " + profileOKClause + "\n" +
 	"4.2 " + patternClause + "\n" +
 	"4.3 known_ad_patterns is only a sample of this group's past ads, not this person's profile, so " +
@@ -161,8 +161,8 @@ const prewarmLLMPrompt = "You are the account reviewer for Telegram groups. The 
 	"weak and you suspect a false positive use \"5m\".\n" +
 	// evidence 是一致性门（evidence_gate.go）的核对对象，与其余判定同一口径。
 	"8. When is_ad is true you must give evidence: the keywords **quoted verbatim** from sender's " +
-	"nickname, username or bio that made you judge advertising, at most 5 items and at most 40 " +
-	"characters each; do not rewrite, summarize or de-obfuscate. When is_ad is false give an empty " +
+	"nickname, username, bio, bio_links, personal_channel or avatar OCR that made you judge " +
+	"advertising, at most 5 items and at most 40 characters each; do not rewrite, summarize or de-obfuscate. When is_ad is false give an empty " +
 	"array.\n" +
 	"Output only a single JSON object, with no explanatory text:\n" +
 	`{"is_ad":true|false,` +
@@ -189,6 +189,8 @@ func prewarmLogText(u *tg.TGUser, m *tg.Message, bio string,
 	if b := strings.TrimSpace(bio); b != "" {
 		sb.WriteString("\n简介: " + core.TruncateRunes(b, 300))
 	}
+	appendAvatarLog(&sb, "头像", p.Avatar)
+	appendProfileChannelLog(&sb, p.PersonalChannel)
 	photo := "未知"
 	if p.PhotoKnown && p.Photos != nil {
 		photo = fmt.Sprintf("%d", *p.Photos)
@@ -659,7 +661,7 @@ func probePrewarmCandidate(b *core.Bot, chatID, uid int64, now int64) {
 	u = &tg.TGUser{ID: uid, Username: info.username,
 		FirstName: info.firstName, LastName: info.lastName}
 	p := buildProfile(b, &tg.Message{From: u}, gm, now)
-	p.Bio = info.bio
+	applyUserInfo(&p, info)
 	h := profileHash(p)
 
 	// 硬规则零成本先跑：资料里出现国家领导人姓名直接封禁出群，不送检。
@@ -764,8 +766,9 @@ func probePrewarmCandidate(b *core.Bot, chatID, uid int64, now int64) {
 		cachesOf(b.Shared).prewarmAI.Set(key, time.Now(), prewarmAIInterval)
 	}
 
-	// 链接解析放在省钱门之后：每个链接一次 getChat，不该花在跳过的资料上。
-	p.BioLinks = resolveProfileLinks(b, p)
+	// 链接、个人频道与头像 OCR 放在省钱门之后：不该花在跳过的资料上。
+	enrichProfileFields(b, &p)
+	h = profileHash(p)
 
 	if b.Cache.Snap().ProfileAllowed(b.BotID(), uid, h, time.Now().Unix()) > 0 {
 		// 这份资料已被复判放行：新指纹落库，下次未变就不再进来。
@@ -830,7 +833,7 @@ func judgePrewarmItem(b *core.Bot, it prewarmItem) {
 			note = "延迟复查（低于采信线，未处置）"
 		}
 		logAd(b, &tg.Message{Chat: &tg.Chat{ID: chatID, Title: it.conf.Title},
-			From: it.u, Text: joinProfileText(it.u, it.p.Bio, v)}, v, "join_checked", note)
+			From: it.u, Text: profileLogText(it.u, it.p, v)}, v, "join_checked", note)
 		if !v.IsAd && v.ProfileOKHours > 0 && !it.conf.Dryrun {
 			GrantProfileOK(b, it.p, v.ProfileOKHours, "延迟复查放行："+v.Reason)
 		}
@@ -839,7 +842,7 @@ func judgePrewarmItem(b *core.Bot, it prewarmItem) {
 	if it.conf.Dryrun {
 		markPrewarmCheckedHash(b, chatID, uid, it.h, it.interval)
 		logAd(b, &tg.Message{Chat: &tg.Chat{ID: chatID, Title: it.conf.Title},
-			From: it.u, Text: joinProfileText(it.u, it.p.Bio, v)}, v,
+			From: it.u, Text: profileLogText(it.u, it.p, v)}, v,
 			"dryrun:join_muted", "延迟复查（演练）", 0)
 		return
 	}
@@ -847,7 +850,7 @@ func judgePrewarmItem(b *core.Bot, it prewarmItem) {
 	// 私聊汇总获知；群内通知另有 Quiet 与按群 5 秒限速兜底。
 	applyJoinMuteNotify(b, it.conf, it.u, v, joinMuteSpec{
 		Kind: kindProfile, Action: actionJoinMuted, Note: "延迟复查发现资料广告",
-		Body:     joinProfileText(it.u, it.p.Bio, v),
+		Body:     profileLogText(it.u, it.p, v),
 		Reason:   "账号资料中含有推广或引流内容",
 		Announce: it.conf.GroupAlert,
 		Shape:    learnableShape(it.p),

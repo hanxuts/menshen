@@ -107,7 +107,18 @@ func TestAdKindLabel(t *testing.T) {
 func TestPromptsCoverNewSignals(t *testing.T) {
 	for name, p := range map[string]string{"so": soInstructions, "llm": llmSystemPrompt} {
 		for _, must := range []string{"bio_links", "porn_bait", "mentioned_bots",
-			"is_edited", "is_channel", "<image", "<guest_bot>"} {
+			"is_edited", "is_channel", "<image", "<guest_bot>", "personal_channel", "avatar"} {
+			if !strings.Contains(p, must) {
+				t.Errorf("%s 提示词未提到 %s", name, must)
+			}
+		}
+	}
+	for name, p := range map[string]string{
+		"cold": coldInstructions, "cold_llm": coldLLMPrompt,
+		"prewarm": prewarmInstructions, "prewarm_llm": prewarmLLMPrompt,
+		"appeal": appealSystemPrompt,
+	} {
+		for _, must := range []string{"personal_channel", "avatar", "bio_links"} {
 			if !strings.Contains(p, must) {
 				t.Errorf("%s 提示词未提到 %s", name, must)
 			}

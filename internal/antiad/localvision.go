@@ -24,12 +24,12 @@ func localVisionKey(group string, media visual) string {
 	return localvision.Revision() + ":" + group + "\x00" + identity
 }
 
-func describeVisual(bot *core.Bot, snapshot *store.Snapshot, media visual) (string, error) {
-	useOCR := snapshot.SettingInt("antiad_local_ocr", 0) == 1
-	useNSFW := snapshot.SettingInt("antiad_local_nsfw", 0) == 1
-	if !useOCR && !useNSFW {
-		return "", nil
-	}
+// inferLocalVisual 执行一次本地视觉推理。OCR 与 NSFW 共用同一份下载与
+// 去重缓存；调用方决定是否记录失败日志（头像 OCR 失败用 Debug 即可，
+// 消息识图仍按 Warning 记录）。
+func inferLocalVisual(bot *core.Bot, snapshot *store.Snapshot, media visual,
+	useOCR, useNSFW bool) (ocr, nsfw localvision.Result, ocrErr, nsfwErr error) {
+
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	slots := cachesOf(bot.Shared).localMedia
@@ -100,14 +100,22 @@ func describeVisual(bot *core.Bot, snapshot *store.Snapshot, media visual) (stri
 		}
 		return result, err
 	}
-	var ocrResult, nsfwResult localvision.Result
-	var ocrErr, nsfwErr error
 	if useNSFW {
-		nsfwResult, nsfwErr = infer("nsfw")
+		nsfw, nsfwErr = infer("nsfw")
 	}
 	if useOCR {
-		ocrResult, ocrErr = infer("ocr")
+		ocr, ocrErr = infer("ocr")
 	}
+	return ocr, nsfw, ocrErr, nsfwErr
+}
+
+func describeVisual(bot *core.Bot, snapshot *store.Snapshot, media visual) (string, error) {
+	useOCR := snapshot.SettingInt("antiad_local_ocr", 0) == 1
+	useNSFW := snapshot.SettingInt("antiad_local_nsfw", 0) == 1
+	if !useOCR && !useNSFW {
+		return "", nil
+	}
+	ocrResult, nsfwResult, ocrErr, nsfwErr := inferLocalVisual(bot, snapshot, media, useOCR, useNSFW)
 	for group, err := range map[string]error{"OCR": ocrErr, "NSFW": nsfwErr} {
 		if err != nil {
 			slog.Warn("反广告：本地视觉推理失败", "model", group, "err", err)
@@ -135,7 +143,7 @@ func describeVisual(bot *core.Bot, snapshot *store.Snapshot, media visual) (stri
 		}
 		qrFrames[index] = qrFrames[index] || frame.QR
 	}
-	for index := 0; index < max(len(ocrResult.Frames), len(nsfwResult.Frames)); index++ {
+	for index := range max(len(ocrResult.Frames), len(nsfwResult.Frames)) {
 		if qrFrames[index] {
 			qrLines = append(qrLines, framePrefix(index)+"[QR]")
 		}

@@ -165,9 +165,11 @@ func TestColdJudgeSkipsClearedProfile(t *testing.T) {
 	u := &tg.TGUser{ID: 7004, FirstName: "Mavita", Username: "mavita777"}
 	conf := testutil.ChatConfOf(t, b, -100)
 
-	// 预置：这份资料（含简介）刚被复判放行。
+	// 预置：这份资料（含简介与挂链）刚被复判放行。放行路径拿到的是补全后的
+	// 画像，指纹也按它计算；这里同样先补全，别拿原始空画像预置。
 	seed := buildProfile(b, &tg.Message{From: u}, groupMember{}, time.Now().Unix())
-	seed.Bio = bio
+	applyChatInfo(b, &seed)
+	enrichProfileFields(b, &seed)
 	if GrantProfileOK(b, seed, 24, "预置放行") == 0 {
 		t.Fatal("预置放行失败")
 	}

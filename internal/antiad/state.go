@@ -8,6 +8,27 @@ import (
 	"menshen/internal/tg"
 )
 
+// profileAvatar 是头像 OCR 结果。ocr 是本地 OCR 抽出的文字（已压成一行
+// 并截断），qr 表示头像里检测到二维码；二维码内容本身不解码。
+type profileAvatar struct {
+	OCR string `json:"ocr,omitempty"`
+	QR  bool   `json:"qr,omitempty"`
+	// uniqueID 只作进程内缓存与资料指纹用，不进提示词。
+	uniqueID string
+}
+
+// profileChannel 是 Telegram 原生「个人频道」以及简介挂链解析到的频道信息。
+// handle 是公开用户名（不含 @）；about 是频道简介，pinned 是最新置顶消息
+// 的正文/按钮摘要，avatar 是频道头像 OCR。未公开或查询失败的字段为空，
+// 不得把缺失当成可疑信号。
+type profileChannel struct {
+	Handle string         `json:"handle,omitempty"`
+	Title  string         `json:"title,omitempty"`
+	About  string         `json:"about,omitempty"`
+	Pinned string         `json:"pinned,omitempty"`
+	Avatar *profileAvatar `json:"avatar,omitempty"`
+}
+
 // senderProfile 是喂给 AI 的发送者画像。
 // 字段名即 JSON 键名，模型直接读它做判断，改名要同步改提示词。
 type senderProfile struct {
@@ -20,6 +41,14 @@ type senderProfile struct {
 	Bio string `json:"bio"`
 	// BioLinks 是昵称与简介里挂的公开频道/群组/bot 查出来的样子（见 enrichSender）。
 	BioLinks []linkInfo `json:"bio_links,omitempty"`
+	// Avatar 是用户头像 OCR 结果；PersonalChannel 是 Telegram 原生个人频道。
+	// 两者都由 getChat(user_id) 的返回补全（见 enrichSender）。
+	Avatar          *profileAvatar  `json:"avatar,omitempty"`
+	PersonalChannel *profileChannel `json:"personal_channel,omitempty"`
+	// avatarFileID / avatarUniqueID 是从 getChat.photo 拿到的头像下载源；
+	// 只用于进程内 OCR 与缓存，不序列化给模型。
+	avatarFileID   string `json:"-"`
+	avatarUniqueID string `json:"-"`
 	// IsChannel 表示以频道身份发言：first_name 是频道名，bio 是频道简介。
 	IsChannel   bool  `json:"is_channel,omitempty"`
 	IsPremium   bool  `json:"is_premium"`
@@ -256,10 +285,38 @@ func (p senderProfile) sanitized() senderProfile {
 	p.FirstName = sanitizeVisible(p.FirstName)
 	p.LastName = sanitizeVisible(p.LastName)
 	p.Bio = sanitizeVisible(p.Bio)
+	if p.Avatar != nil {
+		a := *p.Avatar
+		a.OCR = sanitizeVisible(a.OCR)
+		p.Avatar = &a
+	}
+	if p.PersonalChannel != nil {
+		pc := *p.PersonalChannel
+		pc.Handle = sanitizeVisible(pc.Handle)
+		pc.Title = sanitizeVisible(pc.Title)
+		pc.About = sanitizeVisible(pc.About)
+		pc.Pinned = sanitizeVisible(pc.Pinned)
+		if pc.Avatar != nil {
+			a := *pc.Avatar
+			a.OCR = sanitizeVisible(a.OCR)
+			pc.Avatar = &a
+		}
+		p.PersonalChannel = &pc
+	}
+	if len(p.BioLinks) > 0 {
+		links := append([]linkInfo(nil), p.BioLinks...)
+		p.BioLinks = links
+	}
 	for i := range p.BioLinks {
 		p.BioLinks[i].Handle = sanitizeVisible(p.BioLinks[i].Handle)
 		p.BioLinks[i].Title = sanitizeVisible(p.BioLinks[i].Title)
 		p.BioLinks[i].About = sanitizeVisible(p.BioLinks[i].About)
+		p.BioLinks[i].Pinned = sanitizeVisible(p.BioLinks[i].Pinned)
+		if p.BioLinks[i].Avatar != nil {
+			a := *p.BioLinks[i].Avatar
+			a.OCR = sanitizeVisible(a.OCR)
+			p.BioLinks[i].Avatar = &a
+		}
 	}
 	return p
 }

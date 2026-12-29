@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,19 +31,43 @@ const (
 
 // profileOKClause 说明资料已被复判放行这一信号，两级判定与冷判定共用。
 const profileOKClause = "sender.profile_ok=true means this account's **profile** (nickname, username, " +
-	"bio and linked accounts) was recently confirmed by the review model not to constitute " +
+	"bio, linked accounts, personal channel and avatar OCR) was recently confirmed by the review model not to constitute " +
 	"advertising, so it must not be judged as advertising from the profile before profile_ok_until " +
 	"(an odd name, a single channel/bot link or a merely stated contact detail are no longer reasons); " +
 	"the body text, the quote and the history are still judged as usual — the clearance only removes " +
 	"the profile line, and ads posted afterwards are still handled as ads. "
 
-// profileHash 是资料指纹：用户名 + 昵称 + 简介。它绑定放行所针对的那份
-// 资料——资料变更后自动失效，避免放行被继续沿用。
+// profileHash 是资料指纹：用户名 + 昵称 + 简介 + 挂链 + 原生个人频道 +
+// 头像 OCR。它绑定放行所针对的那份资料——资料、频道或头像变更后自动失效，
+// 避免放行被继续沿用。
 func profileHash(p senderProfile) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(strings.Join([]string{
+	parts := []string{
 		strings.TrimSpace(p.Username), strings.TrimSpace(p.FirstName),
-		strings.TrimSpace(p.LastName), strings.TrimSpace(p.Bio)}, "\x00"))))
+		strings.TrimSpace(p.LastName), strings.TrimSpace(p.Bio),
+	}
+	parts = append(parts, avatarFingerprint(p.Avatar)...)
+	if pc := p.PersonalChannel; pc != nil {
+		parts = append(parts,
+			strings.TrimSpace(pc.Handle), strings.TrimSpace(pc.Title),
+			strings.TrimSpace(pc.About), strings.TrimSpace(pc.Pinned))
+		parts = append(parts, avatarFingerprint(pc.Avatar)...)
+	}
+	for _, l := range p.BioLinks {
+		parts = append(parts,
+			strings.TrimSpace(l.Handle), strings.TrimSpace(l.Kind),
+			strings.TrimSpace(l.Title), strings.TrimSpace(l.About),
+			strings.TrimSpace(l.Pinned))
+		parts = append(parts, avatarFingerprint(l.Avatar)...)
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.Join(parts, "\x00"))))
 	return hex.EncodeToString(sum[:])[:16]
+}
+
+func avatarFingerprint(a *profileAvatar) []string {
+	if a == nil {
+		return nil
+	}
+	return []string{a.uniqueID, strings.TrimSpace(a.OCR), strconv.FormatBool(a.QR)}
 }
 
 // clampProfileHours 把模型给的时长夹到 0 或 [1, 72]。

@@ -708,6 +708,15 @@ type Chat struct {
 	Username string `json:"username"`
 }
 
+// ChatPhoto 是 getChat 返回的聊天头像文件。big_file_id 是 640x640 档，
+// 头像 OCR 优先用它；small 只作大图缺失时的兜底。
+type ChatPhoto struct {
+	SmallFileID       string `json:"small_file_id"`
+	SmallFileUniqueID string `json:"small_file_unique_id"`
+	BigFileID         string `json:"big_file_id"`
+	BigFileUniqueID   string `json:"big_file_unique_id"`
+}
+
 // ChatMemberUpdated 对应 TG 的 ChatMemberUpdated。
 type ChatMemberUpdated struct {
 	Chat          *Chat           `json:"chat"`
@@ -753,6 +762,8 @@ type ChatMemberResp struct {
 type ChatFullResp struct {
 	OK     bool `json:"ok"`
 	Result struct {
+		ID           int64  `json:"id"`
+		Type         string `json:"type"`
 		Bio          string `json:"bio"`
 		Description  string `json:"description"`
 		LinkedChatID int64  `json:"linked_chat_id"`
@@ -762,6 +773,12 @@ type ChatFullResp struct {
 		LastName  string `json:"last_name"`
 		Username  string `json:"username"`
 		Title     string `json:"title"`
+		// Photo 是用户/频道的头像文件；PersonalChat 是 Telegram 原生「个人
+		// 频道」，可能不出现在简介的 @用户名里；PinnedMessage 是频道/群的
+		// 最新置顶消息。三者都只在 getChat 的 ChatFullInfo 里返回。
+		Photo         *ChatPhoto `json:"photo"`
+		PersonalChat  *Chat      `json:"personal_chat"`
+		PinnedMessage *Message   `json:"pinned_message"`
 	} `json:"result"`
 }
 

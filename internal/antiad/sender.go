@@ -23,6 +23,10 @@ type linkInfo struct {
 	Kind   string `json:"kind"`
 	Title  string `json:"title,omitempty"`
 	About  string `json:"about,omitempty"`
+	// Pinned 是频道/群的最新置顶消息摘要；Avatar 是频道头像 OCR。
+	// 其他类型为空，缺失不构成可疑信号。
+	Pinned string         `json:"pinned,omitempty"`
+	Avatar *profileAvatar `json:"avatar,omitempty"`
 	// AdKnown 表示这个账号在本服务里有广告案底：仍在联合封禁名单里，
 	// 或被判过广告。名字分不出正常 bot 与广告 bot，这个字段能。
 	AdKnown bool `json:"ad_known,omitempty"`
@@ -30,6 +34,10 @@ type linkInfo struct {
 	// 模型看名字与简介就够了，判定对象里多一个数字只是噪声。链接预览
 	// 用它判断目标是不是本群/关联频道/白名单（见 skipLinkPreview）。
 	ID int64 `json:"-"`
+	// photoFileID / photoUniqueID 是 getChat 返回的频道头像源；只在进程内
+	// 用于头像 OCR 与缓存，不进入提示词。
+	photoFileID   string `json:"-"`
+	photoUniqueID string `json:"-"`
 }
 
 const (
@@ -71,14 +79,28 @@ func profileHandles(p senderProfile) []string {
 // 用户名的话模型分不清挂自己的技术频道与挂刷单群，会误判。
 func enrichSender(b *core.Bot, p *senderProfile) {
 	applyChatInfo(b, p)
-	p.BioLinks = resolveProfileLinks(b, *p)
-	// 简介与链接解析完才有完整资料，指纹也在这之后算。
+	enrichProfileFields(b, p)
+	// 简介、挂链、个人频道与头像 OCR 都解析完才有完整资料，指纹也在这之后算。
 	markProfileOK(b, p)
 }
 
-// applyChatInfo 补个人简介与昵称/用户名（getChat，带缓存）。
+// enrichProfileFields 补齐需要 TG/本地模型才能拿到的资料：简介挂链、
+// Telegram 原生个人频道、用户头像 OCR。调用方先保证 applyChatInfo 已执行。
+func enrichProfileFields(b *core.Bot, p *senderProfile) {
+	p.BioLinks = resolveProfileLinks(b, *p)
+	enrichPersonalChannel(b, p)
+	enrichUserAvatar(b, p)
+}
+
+// applyChatInfo 补个人简介、昵称/用户名、原生个人频道与头像文件源
+// （getChat，带缓存）。
 func applyChatInfo(b *core.Bot, p *senderProfile) {
-	info := userInfo(b, p.UserID)
+	applyUserInfo(p, userInfo(b, p.UserID))
+}
+
+// applyUserInfo 把一次 getChat 的结果填进画像。单独拆出来供冷判定、
+// 前置号复查与申诉复用：这些路径已经拿到 info，不必再查一次。
+func applyUserInfo(p *senderProfile, info bioEntry) {
 	p.Bio = info.bio
 	// /check <uid> 没有消息可依托，昵称与用户名是空的：用 getChat 的结果补上。
 	// 硬规则按资料判人、模型看资料也更准（补的是空位，不覆盖消息里已有的）。
@@ -91,6 +113,21 @@ func applyChatInfo(b *core.Bot, p *senderProfile) {
 	if p.Username == "" {
 		p.Username = info.username
 	}
+	if p.IsChannel || p.UserID < 0 {
+		return
+	}
+	if info.personal.Type != "" || info.personal.Title != "" || info.personal.Username != "" {
+		if p.PersonalChannel == nil {
+			p.PersonalChannel = &profileChannel{}
+		}
+		if h := strings.TrimPrefix(strings.TrimSpace(info.personal.Username), "@"); h != "" {
+			p.PersonalChannel.Handle = h
+		}
+		if title := strings.TrimSpace(info.personal.Title); title != "" {
+			p.PersonalChannel.Title = title
+		}
+	}
+	p.avatarFileID, p.avatarUniqueID = avatarPhotoSource(&info.photo)
 }
 
 // enrichSenderFresh 是 /check 复查专用的画像补全：绕过全部缓存。
@@ -101,12 +138,18 @@ func applyChatInfo(b *core.Bot, p *senderProfile) {
 // 复查就永远维持原判。
 func enrichSenderFresh(b *core.Bot, p *senderProfile) {
 	ForgetUserInfo(b, p.UserID)
+	p.Avatar = nil
+	p.PersonalChannel = nil
+	p.avatarFileID, p.avatarUniqueID = "", ""
 	applyChatInfo(b, p)
 	// 链接解析要等简介补全（@xxx 藏在简介里），所以清缓存放在这之后。
 	for _, h := range profileHandles(*p) {
 		cachesOf(b.Shared).link.Delete(strings.ToLower(h))
 	}
-	p.BioLinks = resolveProfileLinks(b, *p)
+	if p.PersonalChannel != nil && p.PersonalChannel.Handle != "" {
+		cachesOf(b.Shared).link.Delete(strings.ToLower(p.PersonalChannel.Handle))
+	}
+	enrichProfileFields(b, p)
 	p.ProfileOK, p.ProfileOKUntil = false, ""
 }
 
@@ -114,7 +157,11 @@ func enrichSenderFresh(b *core.Bot, p *senderProfile) {
 func resolveProfileLinks(b *core.Bot, p senderProfile) []linkInfo {
 	var out []linkInfo
 	for _, h := range profileHandles(p) {
-		out = append(out, resolveLink(b, h))
+		info := resolveLink(b, h)
+		if info.Kind == "channel" {
+			attachLinkAvatar(b, b.Cache.Snap(), &info)
+		}
+		out = append(out, info)
 	}
 	return out
 }
@@ -127,18 +174,7 @@ func resolveLink(b *core.Bot, handle string) linkInfo {
 	}
 	info := linkInfo{Handle: handle, Kind: "unknown"}
 	raw, err := b.TG.Call("getChat", map[string]any{"chat_id": "@" + handle})
-	var resp struct {
-		OK     bool `json:"ok"`
-		Result struct {
-			ID          int64  `json:"id"`
-			Type        string `json:"type"`
-			Title       string `json:"title"`
-			FirstName   string `json:"first_name"`
-			LastName    string `json:"last_name"`
-			Description string `json:"description"`
-			Bio         string `json:"bio"`
-		} `json:"result"`
-	}
+	var resp tg.ChatFullResp
 	if err == nil && json.Unmarshal(raw, &resp) == nil && resp.OK {
 		r := resp.Result
 		info.Kind, info.Title, info.About = r.Type, r.Title, r.Description
@@ -146,6 +182,12 @@ func resolveLink(b *core.Bot, handle string) linkInfo {
 		// 没有 type，拿它去和白名单、关联频道比对会张冠李戴。
 		if r.Type != "" {
 			info.ID = r.ID
+		}
+		if r.Photo != nil {
+			info.photoFileID, info.photoUniqueID = avatarPhotoSource(r.Photo)
+		}
+		if r.PinnedMessage != nil {
+			info.Pinned = pinnedMessageSummary(r.PinnedMessage)
 		}
 		if r.Type == "private" {
 			// 用户与 bot 的 getChat 都是 private。TG 规定 bot 用户名必须以 bot 结尾。
@@ -155,6 +197,7 @@ func resolveLink(b *core.Bot, handle string) linkInfo {
 			}
 			info.Title = strings.TrimSpace(r.FirstName + " " + r.LastName)
 			info.About = r.Bio
+			info.Pinned = ""
 		}
 		// bot 的简介只有公开预览页给得到（getChat 对别的 bot 只返回名字与
 		// 用户名），而该 bot 有没有广告案底只有本服务自己的账本知道。两者
@@ -171,6 +214,52 @@ func resolveLink(b *core.Bot, handle string) linkInfo {
 	// 查不到也缓存：私有群、已删号每条消息都重查一遍只是白白撞速率限制。
 	cachesOf(b.Shared).link.Set(key, info, linkTTL)
 	return info
+}
+
+// enrichPersonalChannel 补 Telegram 原生个人频道的公开详情与头像 OCR。
+// personal_chat 本身只带标题和用户名；简介、置顶消息和头像要再查一次
+// 公开频道（与 bio_links 共用 resolveLink 缓存）。没有用户名或查询失败
+// 时保留基本标题，不把缺失当异常。
+func enrichPersonalChannel(b *core.Bot, p *senderProfile) {
+	pc := p.PersonalChannel
+	if pc == nil || strings.TrimSpace(pc.Handle) == "" {
+		return
+	}
+	info := resolveLink(b, pc.Handle)
+	if info.Kind != "channel" {
+		return
+	}
+	if info.Title != "" {
+		pc.Title = info.Title
+	}
+	if info.About != "" {
+		pc.About = info.About
+	}
+	if info.Pinned != "" {
+		pc.Pinned = info.Pinned
+	}
+	attachLinkAvatar(b, b.Cache.Snap(), &info)
+	if info.Avatar != nil {
+		pc.Avatar = info.Avatar
+	}
+}
+
+// enrichUserAvatar 给用户资料头像做本地 OCR/二维码检测。只在本地 OCR
+// 开启时执行；优先用同一次 getChat(user_id) 返回的 photo，缺失时再用
+// getUserProfilePhotos 兜底。
+func enrichUserAvatar(b *core.Bot, p *senderProfile) {
+	if p.IsChannel || p.UserID < 0 || p.Avatar != nil ||
+		b.Cache.Snap().SettingInt("antiad_local_ocr", 0) != 1 {
+		return
+	}
+	fileID, uniqueID := p.avatarFileID, p.avatarUniqueID
+	if fileID == "" {
+		fileID, uniqueID = userProfileAvatarSource(b, p.UserID)
+	}
+	if fileID == "" {
+		return
+	}
+	p.Avatar = avatarOCR(b, b.Cache.Snap(), fileID, uniqueID)
 }
 
 // accountAdKnown 报告这个账号在本服务里有没有广告案底：仍在联合封禁名单

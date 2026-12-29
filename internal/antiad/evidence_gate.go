@@ -101,7 +101,7 @@ var promptEvidenceVocab = func() map[string]bool {
 	m := map[string]bool{}
 	for _, tok := range evidenceTokenRe.FindAllString(sanitizeVisible(
 		soInstructions+llmSystemPrompt+pornClause+payloadClause+evasionClause+
-			fpExamplesClause+bioLinksClause+serviceListClause+patternClause+
+			fpExamplesClause+bioLinksClause+profileMediaClause+serviceListClause+patternClause+
 			matchedRulesClause), -1) {
 		if k := evidenceKey(tok); k != "" {
 			m[k] = true
@@ -148,6 +148,21 @@ func evidenceCorpus(st adState) string {
 		sb.WriteString(l.Title)
 		sb.WriteString("\n")
 		sb.WriteString(l.About)
+		sb.WriteString("\n")
+		sb.WriteString(l.Pinned)
+		appendAvatarCorpus(&sb, l.Avatar)
+	}
+	appendAvatarCorpus(&sb, p.Avatar)
+	if pc := p.PersonalChannel; pc != nil {
+		sb.WriteString("\n")
+		sb.WriteString(pc.Handle)
+		sb.WriteString("\n")
+		sb.WriteString(pc.Title)
+		sb.WriteString("\n")
+		sb.WriteString(pc.About)
+		sb.WriteString("\n")
+		sb.WriteString(pc.Pinned)
+		appendAvatarCorpus(&sb, pc.Avatar)
 	}
 	for _, c := range st.RecentContext {
 		sb.WriteString("\n")
@@ -166,6 +181,20 @@ func evidenceCorpus(st adState) string {
 		sb.WriteString(r.Note)
 	}
 	return sb.String()
+}
+
+// appendAvatarCorpus 把头像 OCR 与二维码标记加入证据语料。QR 标记本身
+// 不是广告证据，但模型在 evidence 里引用「二维码」时核对语料应能对上，
+// 真正的判词仍必须来自 OCR 文字或其它字段。
+func appendAvatarCorpus(sb *strings.Builder, a *profileAvatar) {
+	if a == nil {
+		return
+	}
+	sb.WriteString("\n")
+	sb.WriteString(a.OCR)
+	if a.QR {
+		sb.WriteString("\n[QR]")
+	}
 }
 
 // evidenceGate 核对判词引用的证据是否真的在判定对象里。相符时原样返回；
